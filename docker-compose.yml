@@ -1,0 +1,58 @@
+version: '3.8'
+
+services:
+  # base de datos postgres
+  db:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_USER: admin
+      POSTGRES_PASSWORD: secure_password
+      POSTGRES_DB: auth_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - auth_net
+
+  # caché redis
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    networks:
+      - auth_net
+
+  # nuestro servicio backend
+  backend:
+    build: .
+    ports:
+      - "3000:3000"
+    environment:
+      AUTH_DATABASE_URL: postgres://admin:secure_password@db:5432/auth_db
+      AUTH_REDIS_URL: redis://redis:6379
+      AUTH_JWT_SECRET: super_secret_production_key_change_me
+    depends_on:
+      - db
+      - redis
+    networks:
+      - auth_net
+
+  # frontend simple (nginx sirviendo estáticos)
+  frontend:
+    image: nginx:alpine
+    volumes:
+      - ./client:/usr/share/nginx/html
+    ports:
+      - "8080:80"
+    networks:
+      - auth_net
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  auth_net:

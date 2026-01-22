@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Secure Auth Demo</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <div class="container">
+      <h1>Auth Service Demo</h1>
+
+      <div id="auth-forms">
+        <div class="card">
+          <h2>Login</h2>
+          <input
+            type="email"
+            id="email"
+            placeholder="Email"
+            value="test@example.com"
+          />
+          <input
+            type="password"
+            id="password"
+            placeholder="Password"
+            value="password123"
+          />
+          <button onclick="login()">Ingresar</button>
+        </div>
+
+        <div class="card">
+          <h2>Resultado</h2>
+          <pre id="result">Esperando acción...</pre>
+        </div>
+      </div>
+
+      <div id="protected-section" class="hidden">
+        <h2>Área Segura</h2>
+        <p>Token: <span id="token-display"></span></p>
+        <button onclick="testProtected()">Probar Endpoint Protegido</button>
+        <button onclick="logout()">Cerrar Sesión</button>
+      </div>
+    </div>
+    <script src="app.js"></script>
+  </body>
+</html>

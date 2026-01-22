@@ -35,32 +35,36 @@ Diseñamos este sistema asumiendo que **la red es hostil** y que **la base de da
 
 ---
 
-## 🏗️ Arquitectura del Proyecto
+## 🏗️ Arquitectura del Proyecto (Monorepo)
 
-Seguimos una arquitectura limpia (Clean Architecture / Hexagonal simplificada) para desacoplar el dominio de la infraestructura.
+Este proyecto está organizado como un **Monorepo**, lo que permite gestionar el ciclo de vida de todos los componentes del sistema (Frontend, Backend, Infraestructura) de forma unificada pero desacoplada.
+
+### Estructura de Carpetas
 
 ```text
-src/
-├── api/             # Capa de Entrada (HTTP)
-│   ├── dtos/        # Data Transfer Objects (Contratos de API)
-│   ├── routes/      # Definición de endpoints
-│   └── middleware/  # Lógica transversal (Auth Guard)
-├── core/            # (Opcional) Lógica de negocio pura agnóstica
-├── domain/          # Entidades y Reglas de Negocio (User, Role)
-├── infra/           # Implementaciones concretas
-│   ├── db/          # Postgres Connection
-│   ├── cache/       # Redis Connection
-│   ├── security/    # Implementación de Token y Hashing (Argon2, JWT)
-│   └── repo/        # Repositorios (Acceso a datos)
-├── config/          # Carga de variables de entorno segura
-└── main.rs          # Entry point y wiring
+.
+├── backend/            # Servicio de Autenticación (Rust)
+│   ├── src/            # Lógica siguiendo Arquitectura Hexagonal
+│   │   ├── api/        # Capa de Entrada (HTTP/REST)
+│   │   ├── domain/     # Entidades de Negocio (User, Role)
+│   │   ├── core/       # Casos de uso y servicios
+│   │   └── infra/      # Persistencia, Cache y Seguridad
+│   └── Dockerfile      # Build multi-stage optimizado
+├── frontend/           # Interfaz de usuario (Demo)
+│   ├── index.html      # UI minimalista para pruebas
+│   └── app.js          # Lógica de consumo de API
+├── infrastructure/     # Configuración de despliegue (K8s, Terraform, etc.)
+├── docs/               # Documentación técnica y diagramas
+└── docker-compose.yml  # Orquestación local de todo el sistema
 ```
 
-### Por qué esta estructura
+### Arquitectura Hexagonal (en Backend)
 
-- **Testabilidad**: Podemos mockear `UserRepository` para probar la lógica de registro sin levantar una base de datos real.
-- **Mantenibilidad**: Si mañana cambiamos Redis por Memcached, solo tocamos `src/infra/cache`. El resto del código no se entera.
-- **Seguridad**: Los secretos y la lógica criptográfica están aislados en `infra/security`, reduciendo el riesgo de errores por desarrolladores junior tocando código sensible.
+Dentro de la carpeta `backend/`, implementamos **Arquitectura Hexagonal (Ports & Adapters)**:
+
+- **Dominio Protegido**: El núcleo del negocio no tiene dependencias de librerías externas o bases de datos.
+- **Inversión de Dependencias**: La lógica de negocio (`core`) define interfaces (`ports`), y la infraestructura las implementa (`adapters`).
+- **Flexibilidad**: Podemos cambiar Postgres por cualquier otra DB o Axum por gRPC sin tocar una sola línea de lógica de autenticación.
 
 ---
 

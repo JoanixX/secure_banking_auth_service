@@ -1,4 +1,4 @@
-version: '3.8'
+version: "3.8"
 
 services:
   # base de datos postgres
@@ -27,7 +27,7 @@ services:
 
   # nuestro servicio backend
   backend:
-    build: .
+    build: ./backend
     ports:
       - "3000:3000"
     environment:
@@ -44,7 +44,7 @@ services:
   frontend:
     image: nginx:alpine
     volumes:
-      - ./client:/usr/share/nginx/html
+      - ./frontend:/usr/share/nginx/html
     ports:
       - "8080:80"
     networks:

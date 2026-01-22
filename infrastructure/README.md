@@ -1,4 +1,4 @@
-# Aquí irían tus manifiestos de Kubernetes o scripts de Terraform.
+# Manifiestos de Kubernetes o scripts de Terraform.
 
 # Ejemplo de estructura profesional:
 

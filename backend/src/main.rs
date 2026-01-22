@@ -11,9 +11,14 @@ mod utils;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
-    // 1. inicializamos el sistema de logs.
-    // esto es vital para saber qué pasa cuando algo explota en producción.
-    tracing_subscriber::fmt::init();
+    // 1. inicializamos el sistema de telemetría profesional (logs en json).
+    let subscriber = utils::telemetry::get_subscriber(
+        "secure_auth_service".into(),
+        "info".into(),
+        std::io::stdout,
+    );
+    utils::telemetry::init_subscriber(subscriber);
+
     info!("iniciando el servicio de autenticación...");
 
     // 2. cargamos la configuración.

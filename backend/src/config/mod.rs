@@ -20,6 +20,10 @@ impl Config {
         // lee primero 'default.toml', luego variables de entorno que empiecen con 'AUTH_'.
         let loader = ConfigLoader::builder()
             .set_default("port", 3000)?
+            // access token corto: si se filtra, la ventana de daño es de 15 minutos.
+            .set_default("jwt_expiration_minutes", 15)?
+            // refresh token largo, pero rotado en cada uso.
+            .set_default("refresh_token_expiration_days", 7)?
             // busca archivos de config si existen
             .add_source(File::with_name("config/default").required(false))
             // sobreescribe con variables de entorno (ej: AUTH_DATABASE_URL)

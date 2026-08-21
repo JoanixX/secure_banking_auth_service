@@ -1,112 +1,112 @@
-# Secure Authentication & Authorization Service (Rust)
+# Secure Banking Auth Service — Rust identity service, threat model first
 
-Este proyecto es una implementación de referencia para un sistema de identidad moderno, seguro y escalable, diseñado para ser el núcleo de autenticación de múltiples servicios (Microservices Architecture).
+A reference implementation of a token-based identity service for a microservice estate,
+written in Rust on Axum with PostgreSQL and Redis. The security design — Argon2id hashing,
+short-lived access tokens with a JTI, opaque rotating refresh tokens, and a Redis
+revocation list — is fully specified and partly built. **The HTTP handlers are still
+scaffolding: `/register`, `/login` and `/refresh` return simulated responses and do not
+touch the database.** Read this as a documented design with working security primitives,
+not as a deployable auth service.
 
-Construido con **Rust** para garantizar seguridad de memoria y rendimiento, **PostgreSQL** para persistencia relacional robusta, y **Redis** para gestión de sesiones efímera y listas negras de tokens.
+**Design notes:** [docs/architecture_decision_record.md](docs/architecture_decision_record.md) · [docs/system_flow.md](docs/system_flow.md) · **License:** MIT
 
----
+## Results
 
-## 🛡️ Modelo de Amenazas y Decisiones de Seguridad
+No benchmarks and no security tests exist. What can be verified is which parts of the
+design are actually built, so that is what this table reports — each row is checkable by
+opening the named file.
 
-Diseñamos este sistema asumiendo que **la red es hostil** y que **la base de datos podría verse comprometida**.
+| Component | Status | Evidence |
+|---|---|---|
+| Argon2id hashing + verification | Implemented | `backend/src/infra/security/hashing.rs` |
+| JWT issuance with `sub`/`role`/`exp`/`iat`/`jti` | Implemented | `backend/src/infra/security/token.rs` |
+| JWT validation middleware (Bearer, 401 on failure) | Implemented, **not applied to any route** | `backend/src/api/middleware/mod.rs` |
+| Typed domain entities (`User`, `UserRole`) with `password_hash` never serialized | Implemented | `backend/src/domain/user.rs` |
+| Structured JSON logging (Bunyan) | Implemented | `backend/src/utils/telemetry.rs` |
+| Postgres + Redis connection pools | Implemented | `backend/src/infra/db/`, `backend/src/infra/cache/` |
+| Request DTO validation rules (email format, ≥8 char password) | Declared, **never invoked** | `backend/src/api/dtos/auth.rs` |
+| `UserRepository` port | Trait defined, **no adapter implements it** | `backend/src/infra/repo/user_repo.rs` |
+| `register` / `login` / `refresh` handlers | **Scaffolding — return simulated strings** | `backend/src/api/routes/auth.rs` |
+| Refresh-token rotation and reuse detection | **Not implemented** — a random UUID is returned and never stored | `backend/src/infra/security/token.rs` |
+| Redis JTI blacklist / logout | **Not implemented** — Redis is connected but never written to | `backend/src/infra/cache/mod.rs` |
+| Rate limiting | **Not implemented** | — |
+| Database migrations | **None in repository** | — |
+| Tests | **None in repository** | — |
 
-### 1. Hashing de Contraseñas
+Reproduce: `cd backend && cargo build` (compiles), then `docker-compose -f infrastructure/docker-compose.yml up --build` to bring up the stack.
 
-- **Decisión**: Usamos **Argon2id**.
-- **Por qué**: Es el ganador de la _Password Hashing Competition_. A diferencia de bcrypt, Argon2 es resistente a ataques por GPU/ASIC ("memory-hard").
-- **Configuración**: Forzamos un consumo de memoria significativo para que la fuerza bruta sea económicamente inviable para un atacante.
+## How it works
 
-### 2. Gestión de Tokens (JWT + Refresh)
+- **Argon2id over bcrypt**, isolated behind one module so the algorithm can be swapped in
+  a single file. Argon2 is memory-hard, which is what makes GPU and ASIC brute-forcing
+  expensive rather than merely slow; bcrypt's fixed small memory footprint does not.
+- **Access tokens are stateless and short (15 min default); refresh tokens are opaque and
+  stateful.** A stolen access token expires on its own; a stolen refresh token can be
+  revoked because the server holds the authoritative copy. This split is the reason for
+  running two token types instead of one long-lived JWT.
+- **Every JWT carries a `jti`.** JWTs cannot be revoked before expiry by design, so the
+  claim set includes a unique token id specifically so a Redis blacklist keyed by `jti`,
+  with a TTL equal to the remaining token lifetime, can cancel one without a database
+  lookup on the hot path. The `jti` is issued today; the blacklist that consumes it is
+  not built yet.
+- **`role` is embedded in the claims** so authorization decisions do not require a
+  database round trip. The cost is that a role change does not take effect until the
+  access token expires — acceptable at a 15-minute lifetime, and the reason the lifetime
+  is short.
+- **The user entity marks `password_hash` as `skip_serializing`**, so a hash cannot leak
+  through a JSON response even if a handler accidentally returns the whole entity. This is
+  a type-level guarantee rather than a review convention.
+- **Configuration fails fast at startup** (`config/mod.rs`): the process refuses to boot
+  on a missing database URL or JWT secret rather than surfacing the fault mid-request.
 
-- **Access Token**: Vida corta (ej: 15 min). Stateless. Contiene claims mínimos (ID, Rol). Si es robado, el daño es temporal.
-- **Refresh Token**: Vida larga (ej: 7 días). Stateful (almacenado en DB/Redis). Opaco (solo el backend sabe qué significa).
-- **Rotación**: Cada vez que se usa un Refresh Token, se emite uno nuevo y se invalida el anterior. Esto detecta robos: si un atacante usa un token viejo, invalidamos toda la cadena de confianza del usuario (Replay Attack detection).
-
-### 3. Revocación
-
-- Los JWT son "imposibles" de revocar por diseño hasta que expiran.
-- **Solución**: Usamos una **Blacklist en Redis** con TTL igual a la expiración del token. Al hacer logout o cambiar password, el JTI (JWT ID) se añade a la blacklist. El middleware revisa esto en < 1ms.
-
-### 4. Capas de Defensa
-
-- **Rate Limiting**: (Pendiente de implementación en infra) Para evitar ataques de fuerza bruta al login.
-- **Input Validation**: Usamos la crate `validator` para asegurar que los emails sean emails y los passwords cumplan complejidad antes de tocar la lógica de negocio.
-- **Typing Fuerte**: El uso de Rust y tipos como `UserRole` evita errores lógicos comunes (como pasar un string "admin" mal escrito).
-
----
-
-## 🏗️ Arquitectura del Proyecto (Monorepo)
-
-Este proyecto está organizado como un **Monorepo**, lo que permite gestionar el ciclo de vida de todos los componentes del sistema (Frontend, Backend, Infraestructura) de forma unificada pero desacoplada.
-
-### Estructura de Carpetas
-
-```text
-.
-├── backend/            # Servicio de Autenticación (Rust)
-│   ├── src/            # Lógica siguiendo Arquitectura Hexagonal
-│   │   ├── api/        # Capa de Entrada (HTTP/REST)
-│   │   ├── domain/     # Entidades de Negocio (User, Role)
-│   │   ├── core/       # Casos de uso y servicios
-│   │   └── infra/      # Persistencia, Cache y Seguridad
-│   └── Dockerfile      # Build multi-stage optimizado
-├── frontend/           # Interfaz de usuario (Demo)
-│   ├── index.html      # UI minimalista para pruebas
-│   └── app.js          # Lógica de consumo de API
-├── infrastructure/     # Configuración de despliegue (K8s, Terraform, etc.)
-├── docs/               # Documentación técnica y diagramas
-└── docker-compose.yml  # Orquestación local de todo el sistema
-```
-
-### Arquitectura Hexagonal (en Backend)
-
-Dentro de la carpeta `backend/`, implementamos **Arquitectura Hexagonal (Ports & Adapters)**:
-
-- **Dominio Protegido**: El núcleo del negocio no tiene dependencias de librerías externas o bases de datos.
-- **Inversión de Dependencias**: La lógica de negocio (`core`) define interfaces (`ports`), y la infraestructura las implementa (`adapters`).
-- **Flexibilidad**: Podemos cambiar Postgres por cualquier otra DB o Axum por gRPC sin tocar una sola línea de lógica de autenticación.
-
----
-
-## 🚀 Cómo correr el proyecto
-
-### Prerrequisitos
-
-- Docker y Docker Compose
-- Rust (si quieres correrlo sin docker)
-
-### Inicio Rápido
+## Quick start
 
 ```bash
-# Levantar todo el stack (BD, Redis, API, Frontend dummy)
-docker-compose up --build
+docker-compose -f infrastructure/docker-compose.yml up --build
 ```
 
-El servicio estará disponible en:
+- API: `http://localhost:3000` — routes are nested under `/api/v1/auth`
+- Frontend demo (static, nginx): `http://localhost:8080`
 
-- API: `http://localhost:3000`
-- Frontend Demo: `http://localhost:8080`
+Configuration is read from `AUTH_`-prefixed environment variables and an optional
+`config/default.toml`. `AUTH_DATABASE_URL`, `AUTH_REDIS_URL` and `AUTH_JWT_SECRET` are
+required; port, access-token lifetime and refresh-token lifetime default to 3000, 15
+minutes and 7 days.
 
----
+## Data & provenance
 
-## 🚧 Estado del Proyecto (WIP)
+No datasets. The service stores user records — email, Argon2id hash, role, active flag,
+timestamps — in PostgreSQL, and is designed to store refresh tokens and revoked JTIs in
+Redis with TTLs. Nothing is persisted today because the handlers are scaffolding. The
+compose file ships development credentials in plaintext; they are placeholders and are
+unsafe outside a local machine.
 
-### Implementado ✅
+## Limitations
 
-- Estructura de carpetas profesional.
-- Configuración de Docker Multistage (imagen final ligera y segura).
-- Conexión a Postgres y Redis con pools eficientes.
-- Lógica de Hashing con Argon2.
-- Lógica de Generación/Validación de JWT.
-- Middleware de Autenticación.
+- **This service does not authenticate anyone yet.** `/register` returns `201 usuario
+  registrado (simulado)` without writing a row; `/login` returns `200` without checking a
+  password or issuing a token. Anything below the handler layer is real; the layer that
+  would wire it together is not.
+- **The auth middleware is written but never mounted.** `configure_routes` nests only the
+  three public auth routes, so no endpoint is actually protected, and the middleware path
+  is unexercised.
+- **DTO validation never runs.** `RegisterRequest` derives `Validate` with email and
+  length rules, but the handler uses a plain `Json` extractor and never calls `.validate()`
+  — the rules are documentation at present, not enforcement.
+- **Refresh-token rotation, reuse detection and the revocation blacklist are the core of
+  the stated threat model and none of them are implemented.** The refresh token is a
+  freshly generated UUID that is returned to the client and immediately forgotten, so it
+  cannot be validated, rotated, or revoked.
+- **JWT validation uses `Validation::default()`**, which checks expiry and signature but
+  no issuer or audience, so a token minted by any service sharing the secret is accepted.
+- **No rate limiting, no migrations, no tests, no CI.** There is nothing to stop a
+  brute-force attempt against login once it is implemented, no schema to create the
+  `users` table the repository trait implies, and no automated check that any of the
+  security primitives behave as described.
+- **The secret is symmetric (HS256) and shared.** Every service that verifies a token can
+  also mint one; an asymmetric scheme would be needed before distributing verification
+  beyond a trust boundary.
 
-### Pendiente 📝
+## License
 
-- Implementar los cuerpos de los handlers (`register`, `login`) con la lógica real de base de datos (actualmente son mocks).
-- Implementar el Rate Limiter (usando `tower-governor`).
-- Tests de integración.
-
----
-
-**Autor**: Backend Engineer Senior  
-**Licencia**: MIT
+MIT

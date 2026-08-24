@@ -1,63 +1,106 @@
-use axum::{
-    extract::{State, Json},
-    response::IntoResponse,
-    http::StatusCode,
-    routing::{post, get},
-    Router,
+use axum::extract::State;
+use axum::http::StatusCode;
+use axum::Json;
+
+use crate::api::dtos::auth::{
+    ChangePasswordRequest, LoginRequest, LogoutRequest, ProfileResponse, RefreshRequest,
+    RegisterRequest, TokenResponse, UserResponse,
 };
-use sqlx::PgPool;
-use redis::Client;
-use crate::config::Config;
-use crate::api::dtos::auth::{RegisterRequest, LoginRequest};
-use crate::infra::security::hashing;
-use std::sync::Arc;
+use crate::api::error::ApiResult;
+use crate::api::extract::{AuthenticatedUser, ValidatedJson};
+use crate::api::state::AppState;
+use crate::domain::session::RevocationReason;
 
-// estado compartido que le pasamos a los handlers.
-#[derive(Clone)]
-pub struct AppState {
-    pub db: PgPool,
-    pub redis: Client,
-    pub config: Config,
+pub async fn register(
+    State(state): State<AppState>,
+    ValidatedJson(payload): ValidatedJson<RegisterRequest>,
+) -> ApiResult<(StatusCode, Json<UserResponse>)> {
+    let user = state
+        .auth
+        .register(&payload.email, &payload.password)
+        .await?;
+
+    Ok((StatusCode::CREATED, Json(user.into())))
 }
 
-// definición de rutas de auth.
-pub fn auth_routes() -> Router<AppState> {
-    Router::new()
-        .route("/register", post(register))
-        .route("/login", post(login))
-        .route("/refresh", post(refresh))
+pub async fn login(
+    State(state): State<AppState>,
+    ValidatedJson(payload): ValidatedJson<LoginRequest>,
+) -> ApiResult<Json<TokenResponse>> {
+    let issued = state.auth.login(&payload.email, &payload.password).await?;
+
+    Ok(Json(issued.into()))
 }
 
-// handler de registro.
-// NO implementamos la lógica completa (scaffolding), pero mostramos los pasos.
-async fn register(
-    State(_state): State<AppState>,
-    Json(payload): Json<RegisterRequest>,
-) -> impl IntoResponse {
-    // 1. validar payload (automático con validator si lo configuramos en el extractor)
-    // 2. hashear password con argon2
-    let _hash = hashing::hash_password(&payload.password);
-    
-    // 3. guardar en postgres
-    // 4. devolver 201 Created
-    
-    (StatusCode::CREATED, "usuario registrado (simulado)")
+pub async fn refresh(
+    State(state): State<AppState>,
+    ValidatedJson(payload): ValidatedJson<RefreshRequest>,
+) -> ApiResult<Json<TokenResponse>> {
+    let issued = state.auth.refresh(&payload.refresh_token).await?;
+
+    Ok(Json(issued.into()))
 }
 
-async fn login(
-    State(_state): State<AppState>,
-    Json(_payload): Json<LoginRequest>,
-) -> impl IntoResponse {
-    // 1. buscar usuario por email
-    // 2. verificar password (argon2)
-    // 3. generar par de tokens (access + refresh)
-    // 4. devolver tokens
-    (StatusCode::OK, "login exitoso (simulado)")
+pub async fn logout(
+    State(state): State<AppState>,
+    caller: AuthenticatedUser,
+    ValidatedJson(payload): ValidatedJson<LogoutRequest>,
+) -> ApiResult<StatusCode> {
+    state
+        .auth
+        .logout(&caller.claims, payload.refresh_token.as_deref())
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
 }
 
-async fn refresh(
-    State(_state): State<AppState>,
-) -> impl IntoResponse {
-    // lógica de rotación de refresh tokens
-    (StatusCode::OK, "token refrescado (simulado)")
+pub async fn logout_all(
+    State(state): State<AppState>,
+    caller: AuthenticatedUser,
+) -> ApiResult<StatusCode> {
+    state
+        .auth
+        .logout_all(caller.user_id, RevocationReason::LogoutAll)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub async fn change_password(
+    State(state): State<AppState>,
+    caller: AuthenticatedUser,
+    ValidatedJson(payload): ValidatedJson<ChangePasswordRequest>,
+) -> ApiResult<StatusCode> {
+    state
+        .auth
+        .change_password(
+            caller.user_id,
+            &payload.current_password,
+            &payload.new_password,
+        )
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// The caller's own profile, plus what their role currently allows.
+pub async fn me(
+    State(state): State<AppState>,
+    caller: AuthenticatedUser,
+) -> ApiResult<Json<ProfileResponse>> {
+    let user = state.admin.get_user(caller.user_id).await?;
+
+    let mut permissions: Vec<String> = state
+        .permissions
+        .permissions_for(caller.role)
+        .await?
+        .iter()
+        .map(|permission| permission.to_string())
+        .collect();
+    permissions.sort();
+
+    Ok(Json(ProfileResponse {
+        user: user.into(),
+        permissions,
+    }))
 }

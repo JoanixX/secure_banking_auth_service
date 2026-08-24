@@ -1,0 +1,90 @@
+use async_trait::async_trait;
+use axum::extract::{FromRequest, FromRequestParts, Request};
+use axum::http::request::Parts;
+use axum::Json;
+use serde::de::DeserializeOwned;
+use uuid::Uuid;
+use validator::Validate;
+
+use crate::api::error::ApiError;
+use crate::domain::user::UserRole;
+use crate::infra::security::token::Claims;
+
+/// A JSON body that has been through its `validator` rules.
+///
+/// Deriving `Validate` on a DTO does nothing on its own; something has to call
+/// it. Routing every body through this extractor is what turns those
+/// annotations into enforcement instead of documentation.
+pub struct ValidatedJson<T>(pub T);
+
+#[async_trait]
+impl<T, S> FromRequest<S> for ValidatedJson<T>
+where
+    T: DeserializeOwned + Validate,
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, Self::Rejection> {
+        let Json(value) = Json::<T>::from_request(request, state)
+            .await
+            .map_err(|rejection| ApiError::BadRequest(rejection.body_text()))?;
+
+        value.validate().map_err(|errors| {
+            ApiError::from(crate::core::error::ServiceError::Validation(describe(
+                &errors,
+            )))
+        })?;
+
+        Ok(ValidatedJson(value))
+    }
+}
+
+fn describe(errors: &validator::ValidationErrors) -> String {
+    let mut parts: Vec<String> = errors
+        .field_errors()
+        .iter()
+        .flat_map(|(field, failures)| {
+            failures.iter().map(move |failure| {
+                let detail = failure
+                    .message
+                    .as_ref()
+                    .map(|message| message.to_string())
+                    .unwrap_or_else(|| failure.code.to_string());
+                format!("{field}: {detail}")
+            })
+        })
+        .collect();
+
+    parts.sort();
+    parts.join("; ")
+}
+
+/// The caller, as established by the authentication middleware.
+#[derive(Debug, Clone)]
+pub struct AuthenticatedUser {
+    pub user_id: Uuid,
+    pub role: UserRole,
+    pub claims: Claims,
+}
+
+#[async_trait]
+impl<S> FromRequestParts<S> for AuthenticatedUser
+where
+    S: Send + Sync,
+{
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _state: &S) -> Result<Self, Self::Rejection> {
+        // Nothing but the middleware inserts this extension, so a handler that
+        // asks for it on an unguarded route fails closed rather than running
+        // without a caller.
+        parts
+            .extensions
+            .get::<AuthenticatedUser>()
+            .cloned()
+            .ok_or_else(|| {
+                ApiError::Unauthenticated("this route requires an authenticated caller".into())
+            })
+    }
+}

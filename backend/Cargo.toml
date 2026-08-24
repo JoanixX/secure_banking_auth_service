@@ -2,42 +2,65 @@
 name = "secure_auth_service"
 version = "0.1.0"
 edition = "2021"
-authors = ["Backend Engineer"]
+authors = ["Cesar Joaquin Alvarado Osorio"]
+description = "Token-based identity service with RBAC, refresh-token rotation and revocation"
+license = "MIT"
 
-# este es el stack que vamos a usar, pensado para alta performance y seguridad.
+[lib]
+name = "secure_auth_service"
+path = "src/lib.rs"
+
+[[bin]]
+name = "secure_auth_service"
+path = "src/main.rs"
+
 [dependencies]
-# framework web, rápido y modular. hoy en día es el estándar en rust para apis serias.
-axum = "0.7"
-# runtime asíncrono, necesario para que todo corra sin bloquear.
+# Web framework and async runtime.
+axum = { version = "0.7", features = ["macros"] }
 tokio = { version = "1", features = ["full"] }
-# para serializar y deserializar json.
+tower = "0.4"
+tower-http = { version = "0.5", features = ["cors", "trace", "timeout", "limit"] }
+
+# Serialization.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-# base de datos. usamos sqlx porque te valida las queries en tiempo de compilación. una joya.
-sqlx = { version = "0.7", features = ["runtime-tokio-rustls", "postgres", "uuid", "chrono", "macros"] }
-# para manejar la caché y las sesiones/blacklist.
-redis = { version = "0.24", features = ["tokio-comp"] }
-# manejo de tokens. estandar de la industria.
+
+# Persistence. Queries are runtime-checked rather than macro-checked so the
+# crate builds without a live database.
+sqlx = { version = "0.8", features = [
+    "runtime-tokio-rustls",
+    "postgres",
+    "uuid",
+    "chrono",
+    "macros",
+    "migrate",
+] }
+redis = { version = "0.27", features = ["tokio-comp"] }
+
+# Security primitives.
 jsonwebtoken = "9"
-# hashing de contraseñas. argon2 es el ganador de la password hashing competition, mucho mejor que bcrypt.
 argon2 = "0.5"
+sha2 = "0.10"
+hex = "0.4"
 rand = "0.8"
-# logs y trazabilidad. fundamental para saber qué pasa en producción.
+
+# Observability.
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["registry", "env-filter"] }
 tracing-bunyan-formatter = "0.3"
 tracing-log = "0.2"
-# manejo de configuración (variables de entorno, archivos toml).
+
+# Configuration and errors.
 config = "0.13"
-# manejo de errores tipados. clave para que el código sea mantenible.
 thiserror = "1"
 anyhow = "1"
-# manejo de fechas y horas.
+
+# Values.
 chrono = { version = "0.4", features = ["serde"] }
-# ids únicos universales.
 uuid = { version = "1", features = ["serde", "v4"] }
-# middlewares http (cors, trace, etc).
-tower = "0.4"
-tower-http = { version = "0.5", features = ["cors", "trace", "timeout", "limit"] }
-# validar inputs (email, password strength, etc).
 validator = { version = "0.16", features = ["derive"] }
+async-trait = "0.1"
+
+[dev-dependencies]
+http-body-util = "0.1"
+tower = { version = "0.4", features = ["util"] }

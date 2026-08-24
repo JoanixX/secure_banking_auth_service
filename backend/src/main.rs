@@ -1,17 +1,14 @@
 use std::net::SocketAddr;
+
+use anyhow::Result;
 use tracing::info;
 
-// aquí importamos los módulos. fíjate que 'mod' declara que existe una carpeta o archivo.
-mod api;
-mod config;
-mod core;
-mod domain;
-mod infra;
-mod utils;
+use secure_auth_service::{
+    api::routes::build_router, bootstrap_admin, build_state, config::Config, infra, utils,
+};
 
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
-    // 1. inicializamos el sistema de telemetría profesional (logs en json).
+async fn main() -> Result<()> {
     let subscriber = utils::telemetry::get_subscriber(
         "secure_auth_service".into(),
         "info".into(),
@@ -19,33 +16,29 @@ async fn main() -> anyhow::Result<()> {
     );
     utils::telemetry::init_subscriber(subscriber);
 
-    info!("iniciando el servicio de autenticación...");
+    let config = Config::load()?;
 
-    // 2. cargamos la configuración.
-    // si falla aquí, mejor que paniquee ahora y no a mitad de una request.
-    let config = config::Config::load()?;
-    
-    // 3. conectamos a la base de datos (postgres).
-    // usamos un pool de conexiones para manejar concurrencia eficientemente.
-    let db_pool = infra::db::connect(&config.database_url).await?;
-    info!("conexión a base de datos establecida.");
+    let pool = infra::db::connect(&config.database_url, config.database_max_connections).await?;
+    // Migrations run before the listener binds, so the process is either
+    // serving against the schema it expects or not serving at all.
+    infra::db::run_migrations(&pool).await?;
+    info!("database ready");
 
-    // 4. conectamos a redis.
-    // esto lo vamos a usar para refresh tokens y blacklist.
-    let redis_client = infra::cache::connect(&config.redis_url).await?;
-    info!("conexión a redis establecida.");
+    let redis = infra::cache::connect(&config.redis_url)?;
+    // Revocation is checked on every authenticated request. A service that
+    // started without Redis would answer requests while silently accepting
+    // revoked tokens, so reachability is proven up front.
+    infra::cache::ping(&redis).await?;
+    info!("revocation store ready");
 
-    // 5. configuramos el enrutador (las rutas de la api).
-    // le pasamos el estado de la aplicación (db, redis, config) para que los handlers lo usen.
-    let app = api::routes::configure_routes(db_pool, redis_client, config.clone());
+    let state = build_state(config.clone(), pool, redis);
+    bootstrap_admin(&state, &config).await?;
 
-    // 6. levantamos el servidor.
-    // escuchamos en la dirección configurada o en el localhost por defecto.
     let addr = SocketAddr::from(([0, 0, 0, 0], config.port));
-    info!("escuchando en {}", addr);
-
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    axum::serve(listener, app).await?;
+    info!(%addr, "listening");
+
+    axum::serve(listener, build_router(state)).await?;
 
     Ok(())
 }

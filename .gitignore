@@ -1,35 +1,22 @@
-# ignoramos la carpeta de compilación de rust, pesa gigas y no sirve en el repo.
+# Rust build output.
 target/
 
-# archivo de variables de entorno. OJO: aquí van los secretos reales. NUNCA subir esto.
+# Environment files hold real secrets and must never be committed.
 .env
 .env.production
 .env.test
 
-# archivos de sistema y de IDEs que no aportan nada al equipo.
+# Editor and OS noise.
 .DS_Store
 .vscode/
 .idea/
 *.iml
-
-# backups y archivos temporales que generan los editores.
 *~
 *.swp
 *.bak
 
-# logs que se puedan generar localmente.
+# Local logs and data volumes.
 logs/
 *.log
-
-# credenciales de docker si las hubiera (mejor prevenir).
-docker-secret/
-
-# node_modules si metemos frontend aquí dentro.
-node_modules/
-dist/
-build/
-.next/
-
-# base de datos local de postgres (si usamos volúmenes locales en la carpeta del proyecto).
 pgdata/
 redisdata/

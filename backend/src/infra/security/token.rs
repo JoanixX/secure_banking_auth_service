@@ -1,77 +1,281 @@
-use serde::{Serialize, Deserialize};
-use jsonwebtoken::{encode, decode, Header, Validation, EncodingKey, DecodingKey, TokenData};
-use chrono::{Utc, Duration};
+//! Token minting and verification.
+//!
+//! The service runs two token types on purpose. Access tokens are stateless
+//! JWTs with a short life: cheap to verify, impossible to look up, and
+//! worthless soon after they leak. Refresh tokens are opaque random strings
+//! whose authoritative copy lives server-side: expensive to verify, but
+//! revocable at any moment. Neither property is available in one token, so the
+//! service carries both.
+
+use anyhow::{anyhow, Result};
+use chrono::{DateTime, Duration, Utc};
+use jsonwebtoken::{decode, encode, Algorithm, DecodingKey, EncodingKey, Header, Validation};
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
-use anyhow::{Result, anyhow};
+
 use crate::domain::user::UserRole;
 
-// claims estándar de jwt más los nuestros personalizados.
-#[derive(Debug, Serialize, Deserialize)]
+/// Registered claims plus the two the service adds.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Claims {
-    pub sub: String,   // subject (user id)
-    pub role: UserRole, // para autorización rápida sin ir a bbdd
-    pub exp: usize,    // expiración
-    pub iat: usize,    // issued at
-    pub jti: String,   // unique identifier del token (para blacklist)
+    /// Subject: the user id.
+    pub sub: String,
+    /// Issuer, checked on every verification.
+    pub iss: String,
+    /// Audience, checked on every verification.
+    pub aud: String,
+    /// The role at issuance time. Authorization can be decided without a
+    /// database round trip; the cost is staleness, which the revocation store
+    /// cancels by rejecting tokens issued before a role change.
+    pub role: UserRole,
+    pub exp: i64,
+    pub iat: i64,
+    /// Unique token id. JWTs cannot be withdrawn before they expire, so each
+    /// one carries an identifier that a deny list can name.
+    pub jti: String,
+    /// The user's token version at issuance. Incrementing the stored version
+    /// invalidates every token that carries a lower one, which is how an
+    /// unbounded number of live tokens is retired with a single write.
+    pub ver: u64,
 }
 
-// estructura para devolver el par de tokens.
-#[derive(Serialize)]
-pub struct TokenPair {
-    pub access_token: String,
-    pub refresh_token: String,
+impl Claims {
+    pub fn user_id(&self) -> Result<Uuid> {
+        Uuid::parse_str(&self.sub).map_err(|e| anyhow!("token subject is not a user id: {e}"))
+    }
+
+    pub fn issued_at(&self) -> Option<DateTime<Utc>> {
+        DateTime::from_timestamp(self.iat, 0)
+    }
+
+    pub fn expires_at(&self) -> Option<DateTime<Utc>> {
+        DateTime::from_timestamp(self.exp, 0)
+    }
+}
+
+/// An opaque refresh token: the value handed to the client, and the digest kept
+/// on the server. The raw value is never stored.
+pub struct OpaqueToken {
+    pub raw: String,
+    pub hash: String,
 }
 
 pub struct TokenService {
-    secret: String,
-    access_expiration_minutes: i64,
+    encoding_key: EncodingKey,
+    decoding_key: DecodingKey,
+    validation: Validation,
+    issuer: String,
+    audience: String,
+    access_ttl: Duration,
 }
 
 impl TokenService {
-    pub fn new(secret: String, access_expiration_minutes: i64) -> Self {
-        Self { secret, access_expiration_minutes }
+    pub fn new(secret: &str, issuer: String, audience: String, access_ttl_minutes: i64) -> Self {
+        // `Validation::default()` checks the signature and expiry and nothing
+        // else, which would accept a token minted by any service that happens
+        // to share the secret. Issuer and audience are required here so a token
+        // is only accepted by the service it was addressed to.
+        let mut validation = Validation::new(Algorithm::HS256);
+        validation.set_issuer(std::slice::from_ref(&issuer));
+        validation.set_audience(std::slice::from_ref(&audience));
+        validation.set_required_spec_claims(&["exp", "iat", "iss", "aud", "sub"]);
+        validation.leeway = 0;
+
+        Self {
+            encoding_key: EncodingKey::from_secret(secret.as_bytes()),
+            decoding_key: DecodingKey::from_secret(secret.as_bytes()),
+            validation,
+            issuer,
+            audience,
+            access_ttl: Duration::minutes(access_ttl_minutes),
+        }
     }
 
-    pub fn generate_tokens(&self, user_id: Uuid, role: UserRole) -> Result<TokenPair> {
+    pub fn access_ttl(&self) -> Duration {
+        self.access_ttl
+    }
+
+    /// Mint a signed access token for a user in a role.
+    ///
+    /// `token_version` is read from the revocation store by the caller and
+    /// stamped into the claims, so that a later increment can retire this token
+    /// without needing to know it exists.
+    pub fn issue_access_token(
+        &self,
+        user_id: Uuid,
+        role: UserRole,
+        token_version: u64,
+    ) -> Result<(String, Claims)> {
         let now = Utc::now();
-        // calculamos expiración.
-        let expiration = now + Duration::minutes(self.access_expiration_minutes);
-        
-        // creamos el claim.
         let claims = Claims {
             sub: user_id.to_string(),
+            iss: self.issuer.clone(),
+            aud: self.audience.clone(),
             role,
-            exp: expiration.timestamp() as usize,
-            iat: now.timestamp() as usize,
+            iat: now.timestamp(),
+            exp: (now + self.access_ttl).timestamp(),
             jti: Uuid::new_v4().to_string(),
+            ver: token_version,
         };
 
-        // firmamos el token.
-        let access_token = encode(
-            &Header::default(),
-            &claims,
-            &EncodingKey::from_secret(self.secret.as_bytes()),
-        ).map_err(|e| anyhow!("error creando jwt: {}", e))?;
+        let token = encode(&Header::new(Algorithm::HS256), &claims, &self.encoding_key)
+            .map_err(|e| anyhow!("failed to sign access token: {e}"))?;
 
-        // para el refresh token, en un caso real, generaríamos un string random opaco
-        // y lo guardaríamos en bbdd asociado al usuario.
-        // acá simplificamos generando otro jwt con más duración o un uuid simple.
-        // lo correcto es uuid opaco almacenado.
-        let refresh_token = Uuid::new_v4().to_string();
-
-        Ok(TokenPair {
-            access_token,
-            refresh_token,
-        })
+        Ok((token, claims))
     }
 
-    pub fn validate_token(&self, token: &str) -> Result<Claims> {
-        let token_data = decode::<Claims>(
-            token,
-            &DecodingKey::from_secret(self.secret.as_bytes()),
-            &Validation::default(),
-        ).map_err(|e| anyhow!("token inválido: {}", e))?;
+    /// Verify signature, expiry, issuer and audience. Says nothing about
+    /// revocation — that is the revocation store's job, one layer up.
+    pub fn verify_access_token(&self, token: &str) -> Result<Claims> {
+        decode::<Claims>(token, &self.decoding_key, &self.validation)
+            .map(|data| data.claims)
+            .map_err(|e| anyhow!("access token rejected: {e}"))
+    }
 
-        Ok(token_data.claims)
+    /// Generate a refresh token from 32 bytes of OS entropy.
+    ///
+    /// The value carries no structure at all: it cannot be forged from a
+    /// leaked signing key, and it means nothing without the server row it
+    /// points at.
+    pub fn issue_refresh_token(&self) -> OpaqueToken {
+        let mut bytes = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut bytes);
+        let raw = hex::encode(bytes);
+        let hash = hash_refresh_token(&raw);
+
+        OpaqueToken { raw, hash }
+    }
+}
+
+/// Digest a refresh token for storage and lookup.
+///
+/// SHA-256 without a salt is deliberate here, and is not the same decision as
+/// password storage: the input is 256 bits of uniform entropy, so there is no
+/// guessable space to slow an attacker down in, and lookup has to be a single
+/// indexed equality match. What this buys is that a leaked database still
+/// contains no usable session credentials.
+pub fn hash_refresh_token(raw: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(raw.as_bytes());
+    hex::encode(hasher.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn service() -> TokenService {
+        TokenService::new(
+            "test-secret-value-for-unit-tests",
+            "secure-auth-service".into(),
+            "banking-api".into(),
+            15,
+        )
+    }
+
+    #[test]
+    fn a_minted_token_verifies_and_carries_its_claims() {
+        let service = service();
+        let user_id = Uuid::new_v4();
+        let (token, minted) = service
+            .issue_access_token(user_id, UserRole::Moderator, 0)
+            .unwrap();
+
+        let claims = service.verify_access_token(&token).unwrap();
+        assert_eq!(claims.user_id().unwrap(), user_id);
+        assert_eq!(claims.role, UserRole::Moderator);
+        assert_eq!(claims.jti, minted.jti);
+        assert_eq!(claims.iss, "secure-auth-service");
+        assert_eq!(claims.aud, "banking-api");
+        assert_eq!(claims.ver, 0);
+    }
+
+    #[test]
+    fn every_token_gets_its_own_jti() {
+        let service = service();
+        let user_id = Uuid::new_v4();
+        let (_, first) = service
+            .issue_access_token(user_id, UserRole::User, 0)
+            .unwrap();
+        let (_, second) = service
+            .issue_access_token(user_id, UserRole::User, 0)
+            .unwrap();
+        assert_ne!(first.jti, second.jti);
+    }
+
+    #[test]
+    fn a_token_signed_with_another_secret_is_rejected() {
+        let other = TokenService::new(
+            "a-different-secret-entirely",
+            "secure-auth-service".into(),
+            "banking-api".into(),
+            15,
+        );
+        let (token, _) = other
+            .issue_access_token(Uuid::new_v4(), UserRole::User, 0)
+            .unwrap();
+
+        assert!(service().verify_access_token(&token).is_err());
+    }
+
+    #[test]
+    fn a_token_for_another_audience_is_rejected() {
+        let foreign = TokenService::new(
+            "test-secret-value-for-unit-tests",
+            "secure-auth-service".into(),
+            "some-other-api".into(),
+            15,
+        );
+        let (token, _) = foreign
+            .issue_access_token(Uuid::new_v4(), UserRole::User, 0)
+            .unwrap();
+
+        // Same secret, same issuer, different audience: sharing a signing key
+        // is no longer enough to be believed.
+        assert!(service().verify_access_token(&token).is_err());
+    }
+
+    #[test]
+    fn a_token_from_another_issuer_is_rejected() {
+        let foreign = TokenService::new(
+            "test-secret-value-for-unit-tests",
+            "some-other-issuer".into(),
+            "banking-api".into(),
+            15,
+        );
+        let (token, _) = foreign
+            .issue_access_token(Uuid::new_v4(), UserRole::User, 0)
+            .unwrap();
+
+        assert!(service().verify_access_token(&token).is_err());
+    }
+
+    #[test]
+    fn an_expired_token_is_rejected() {
+        let expired = TokenService::new(
+            "test-secret-value-for-unit-tests",
+            "secure-auth-service".into(),
+            "banking-api".into(),
+            -1,
+        );
+        let (token, _) = expired
+            .issue_access_token(Uuid::new_v4(), UserRole::User, 0)
+            .unwrap();
+
+        assert!(service().verify_access_token(&token).is_err());
+    }
+
+    #[test]
+    fn refresh_tokens_are_unpredictable_and_stored_only_as_digests() {
+        let service = service();
+        let first = service.issue_refresh_token();
+        let second = service.issue_refresh_token();
+
+        assert_ne!(first.raw, second.raw);
+        assert_eq!(first.raw.len(), 64, "32 bytes of entropy, hex encoded");
+        assert_ne!(first.hash, first.raw);
+        assert_eq!(first.hash, hash_refresh_token(&first.raw));
     }
 }

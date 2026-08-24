@@ -1,112 +1,227 @@
-# Secure Banking Auth Service — Rust identity service, threat model first
+# Secure Banking Auth Service
 
-A reference implementation of a token-based identity service for a microservice estate,
-written in Rust on Axum with PostgreSQL and Redis. The security design — Argon2id hashing,
-short-lived access tokens with a JTI, opaque rotating refresh tokens, and a Redis
-revocation list — is fully specified and partly built. **The HTTP handlers are still
-scaffolding: `/register`, `/login` and `/refresh` return simulated responses and do not
-touch the database.** Read this as a documented design with working security primitives,
-not as a deployable auth service.
+A token-based identity service in Rust for a microservice estate, built on Axum
+with PostgreSQL and Redis. It issues short-lived access tokens against rotating
+refresh tokens, enforces per-endpoint permissions, and can withdraw a session
+that has already been granted.
 
-**Design notes:** [docs/architecture_decision_record.md](docs/architecture_decision_record.md) · [docs/system_flow.md](docs/system_flow.md) · **License:** MIT
+[![CI](https://github.com/JoanixX/secure_banking_auth_service/actions/workflows/ci.yml/badge.svg)](https://github.com/JoanixX/secure_banking_auth_service/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
-## Results
+## Security model
 
-No benchmarks and no security tests exist. What can be verified is which parts of the
-design are actually built, so that is what this table reports — each row is checkable by
-opening the named file.
+Most of what this service does is ordinary. The part worth reading is what it
+does about credentials that have already been issued and have then gone wrong.
 
-| Component | Status | Evidence |
-|---|---|---|
-| Argon2id hashing + verification | Implemented | `backend/src/infra/security/hashing.rs` |
-| JWT issuance with `sub`/`role`/`exp`/`iat`/`jti` | Implemented | `backend/src/infra/security/token.rs` |
-| JWT validation middleware (Bearer, 401 on failure) | Implemented, **not applied to any route** | `backend/src/api/middleware/mod.rs` |
-| Typed domain entities (`User`, `UserRole`) with `password_hash` never serialized | Implemented | `backend/src/domain/user.rs` |
-| Structured JSON logging (Bunyan) | Implemented | `backend/src/utils/telemetry.rs` |
-| Postgres + Redis connection pools | Implemented | `backend/src/infra/db/`, `backend/src/infra/cache/` |
-| Request DTO validation rules (email format, ≥8 char password) | Declared, **never invoked** | `backend/src/api/dtos/auth.rs` |
-| `UserRepository` port | Trait defined, **no adapter implements it** | `backend/src/infra/repo/user_repo.rs` |
-| `register` / `login` / `refresh` handlers | **Scaffolding — return simulated strings** | `backend/src/api/routes/auth.rs` |
-| Refresh-token rotation and reuse detection | **Not implemented** — a random UUID is returned and never stored | `backend/src/infra/security/token.rs` |
-| Redis JTI blacklist / logout | **Not implemented** — Redis is connected but never written to | `backend/src/infra/cache/mod.rs` |
-| Rate limiting | **Not implemented** | — |
-| Database migrations | **None in repository** | — |
-| Tests | **None in repository** | — |
+### A stolen refresh token is detected, not just tolerated
 
-Reproduce: `cd backend && cargo build` (compiles), then `docker-compose -f infrastructure/docker-compose.yml up --build` to bring up the stack.
+Refresh tokens are opaque 32-byte random strings, stored only as SHA-256
+digests, and grouped into **families**. A sign-in opens a family; every refresh
+consumes one token and issues its successor in the same family. Each token is
+exchangeable exactly once.
 
-## How it works
+That single-use rule is what turns theft into a detectable event. If an attacker
+copies a refresh token, one of two things happens: they use it and the real
+user's next refresh presents an already-consumed token, or the real user uses it
+first and the attacker's attempt does. Either way the service sees one token
+exchanged twice, which cannot happen in normal operation.
 
-- **Argon2id over bcrypt**, isolated behind one module so the algorithm can be swapped in
-  a single file. Argon2 is memory-hard, which is what makes GPU and ASIC brute-forcing
-  expensive rather than merely slow; bcrypt's fixed small memory footprint does not.
-- **Access tokens are stateless and short (15 min default); refresh tokens are opaque and
-  stateful.** A stolen access token expires on its own; a stolen refresh token can be
-  revoked because the server holds the authoritative copy. This split is the reason for
-  running two token types instead of one long-lived JWT.
-- **Every JWT carries a `jti`.** JWTs cannot be revoked before expiry by design, so the
-  claim set includes a unique token id specifically so a Redis blacklist keyed by `jti`,
-  with a TTL equal to the remaining token lifetime, can cancel one without a database
-  lookup on the hot path. The `jti` is issued today; the blacklist that consumes it is
-  not built yet.
-- **`role` is embedded in the claims** so authorization decisions do not require a
-  database round trip. The cost is that a role change does not take effect until the
-  access token expires — acceptable at a 15-minute lifetime, and the reason the lifetime
-  is short.
-- **The user entity marks `password_hash` as `skip_serializing`**, so a hash cannot leak
-  through a JSON response even if a handler accidentally returns the whole entity. This is
-  a type-level guarantee rather than a review convention.
-- **Configuration fails fast at startup** (`config/mod.rs`): the process refuses to boot
-  on a missing database URL or JWT secret rather than surfacing the fault mid-request.
+It cannot tell which party is the thief, so it does not try. The whole family is
+revoked, the user's token version is incremented, and both sides have to sign in
+again. The legitimate user loses one session; the attacker loses their foothold.
+Sessions opened from other devices are separate families and survive.
+
+The race is closed in the database rather than in Rust: rotation is a
+conditional `UPDATE ... WHERE used_at IS NULL` inside a transaction, so two
+simultaneous refreshes of the same token cannot both succeed. Exactly one wins
+and the other is handled as a reuse.
+
+### An access token can be withdrawn before it expires
+
+A JWT is a signed statement about the past, and its holder cannot be made to
+forget it. That is the well-known cost of stateless tokens, and it is why every
+token this service mints carries two extra claims.
+
+`jti` is a unique token id. Denying one specific token — a sign-out — writes
+`revoked:jti:<id>` to Redis with a TTL equal to the token's remaining life, so
+the entry disappears exactly when it stops meaning anything and the deny list
+cannot grow without bound.
+
+`ver` is the user's token version at issuance. Redis holds the current version
+per user, and any token carrying a lower one is refused. This is the lever that
+retires an unbounded number of live tokens with a single increment, and it is
+pulled by every event that should end a user's access at once:
+
+| Event | Effect |
+|---|---|
+| Sign out | The current access token is denied; the presented chain is closed. |
+| Sign out everywhere | Every chain closes and every live access token is refused. |
+| Password change | Same as above. This is what a user does when they believe someone else has their credentials, so it has to reach sessions opened with them. |
+| Role change | The demoted user's tokens still assert the old role, so they are retired rather than left to expire. |
+| Deactivation | A disabled account that keeps a working token is not disabled. |
+| Reuse detected | The family is burned and the version incremented. |
+
+A counter is used rather than a "reject anything issued before now" timestamp
+because `iat` has one-second resolution: a token minted in the same second as
+the revocation falls on an ambiguous side of the boundary. The first
+implementation here did use a timestamp, and the test suite caught it as an
+intermittent failure. A counter has no boundary to fall on the wrong side of.
+
+### Permissions are checked per endpoint, and are data
+
+Every guarded route names the one permission it requires, attached as a layer at
+the route itself:
+
+```rust
+.route(
+    "/admin/users/:id/role",
+    patch(admin::update_role).route_layer(guard!(state, Permission::UsersWrite)),
+)
+```
+
+A new endpoint cannot be added without stating what it needs — an unguarded
+route is a visible omission in the router, not a missing row in a table
+somewhere else. Authentication is a separate outer layer, so an unauthenticated
+request to a guarded route answers `401` rather than `403`, and the guards are
+attached with `route_layer` so a path that matches nothing still answers `404`
+instead of leaking which paths exist.
+
+The grants themselves live in the `role_permissions` table and are editable
+through the API at runtime. The role travels in the token; what that role may do
+is resolved on each request and cached in Redis, so revoking a permission takes
+effect on the next request rather than when tokens expire. One rail is enforced
+in code: the `admin` role cannot be saved without `roles:write`, since removing
+it would leave no way to edit grants again.
+
+### Passwords, and what the sign-in endpoint does not reveal
+
+Passwords are hashed with **Argon2id** and a per-password random salt. Argon2id
+is memory-hard, so an attacker with a GPU or an ASIC pays for memory bandwidth
+per guess rather than only for arithmetic; bcrypt's small fixed working set is
+what makes it comparatively cheap to parallelize. All of it sits behind one
+module, so changing the algorithm is a one-file change.
+
+Sign-in also refuses to be an account-enumeration oracle. An unknown address and
+a wrong password return the same status and the same error code, and the unknown
+path still verifies against a decoy hash so the two do not differ measurably in
+time either. The `User` entity marks `password_hash` as `skip_serializing`, and
+responses are built field by field from an explicit DTO rather than by
+serializing the entity, so a hash cannot reach a client even by accident.
+
+### Tokens are only accepted by the service they were addressed to
+
+Verification requires `iss` and `aud` rather than using
+`Validation::default()`, which checks only signature and expiry. Without that, a
+token minted by any peer service sharing the HMAC secret would be accepted here.
+
+### Failing closed
+
+- The process refuses to start on a JWT secret shorter than 32 characters.
+- It pings Redis before binding a listener. Revocation is checked on every
+  authenticated request, so a service that started without Redis would be one
+  that silently accepts revoked tokens.
+- A Redis lookup failure surfaces as a `500`, never as "nothing is revoked".
+- Migrations run before the listener binds, so the process either serves against
+  the schema it expects or does not serve.
+- Internal error causes are logged and never returned in a response body.
+
+## API
+
+Full endpoint reference, request and response shapes, permissions and status
+codes: **[docs/API.md](docs/API.md)**.
+
+An executable walkthrough of the entire flow — register, sign in, reach a
+protected resource, rotate, reuse a spent token, revoke, and confirm the
+revocation holds — is in **[docs/api.http](docs/api.http)**, runnable with the
+VS Code REST Client or the JetBrains HTTP client.
+
+Design notes and the trade-offs behind the structure are in
+**[docs/architecture.md](docs/architecture.md)**.
 
 ## Quick start
 
 ```bash
-docker-compose -f infrastructure/docker-compose.yml up --build
+cp .env.example .env    # optional; the compose file has working defaults
+docker compose up --build
 ```
 
-- API: `http://localhost:3000` — routes are nested under `/api/v1/auth`
-- Frontend demo (static, nginx): `http://localhost:8080`
+That brings up Postgres, Redis, the service and a small browser demo. Migrations
+apply on startup, and an administrator is created from
+`AUTH_BOOTSTRAP_ADMIN_EMAIL` and `AUTH_BOOTSTRAP_ADMIN_PASSWORD` if the address
+is not already registered.
 
-Configuration is read from `AUTH_`-prefixed environment variables and an optional
-`config/default.toml`. `AUTH_DATABASE_URL`, `AUTH_REDIS_URL` and `AUTH_JWT_SECRET` are
-required; port, access-token lifetime and refresh-token lifetime default to 3000, 15
-minutes and 7 days.
+- API: `http://localhost:3000`, routes under `/api/v1`
+- Health: `http://localhost:3000/health`
+- Browser demo: `http://localhost:8080`
 
-## Data & provenance
+The demo page walks the same sequence as `docs/api.http` and shows the raw
+request and response for each step, including the rejections.
 
-No datasets. The service stores user records — email, Argon2id hash, role, active flag,
-timestamps — in PostgreSQL, and is designed to store refresh tokens and revoked JTIs in
-Redis with TTLs. Nothing is persisted today because the handlers are scaffolding. The
-compose file ships development credentials in plaintext; they are placeholders and are
-unsafe outside a local machine.
+Configuration is read from `AUTH_`-prefixed environment variables; every
+variable, its default and what it does is listed in
+[.env.example](.env.example).
+
+## Testing
+
+```bash
+cd backend
+cargo test
+```
+
+That runs everything that needs no infrastructure: unit tests over the security
+primitives, and integration tests that build the real router, the real
+middleware and the real services over in-memory adapters and drive them over
+HTTP. The rejection paths are covered there — expired token, revoked token,
+insufficient permission, reused refresh token, wrong password, deactivated
+account, unknown permission name.
+
+The adapter tests in `backend/tests/adapters_postgres_redis.rs` need real
+services, and cover what in-memory doubles cannot vouch for: that the SQL is
+correct, that the conditional `UPDATE` really does make rotation single-use, and
+that Redis expiry behaves as assumed.
+
+```bash
+docker compose up -d db redis
+TEST_DATABASE_URL=postgres://auth:auth@localhost:5432/auth \
+TEST_REDIS_URL=redis://localhost:6379 \
+cargo test
+```
+
+Without those variables each adapter test prints a notice and returns. Setting
+`REQUIRE_INTEGRATION_TESTS=1` turns a missing service into a failure instead, so
+the suite cannot go green because nothing ran. Continuous integration sets it,
+alongside `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`.
 
 ## Limitations
 
-- **This service does not authenticate anyone yet.** `/register` returns `201 usuario
-  registrado (simulado)` without writing a row; `/login` returns `200` without checking a
-  password or issuing a token. Anything below the handler layer is real; the layer that
-  would wire it together is not.
-- **The auth middleware is written but never mounted.** `configure_routes` nests only the
-  three public auth routes, so no endpoint is actually protected, and the middleware path
-  is unexercised.
-- **DTO validation never runs.** `RegisterRequest` derives `Validate` with email and
-  length rules, but the handler uses a plain `Json` extractor and never calls `.validate()`
-  — the rules are documentation at present, not enforcement.
-- **Refresh-token rotation, reuse detection and the revocation blacklist are the core of
-  the stated threat model and none of them are implemented.** The refresh token is a
-  freshly generated UUID that is returned to the client and immediately forgotten, so it
-  cannot be validated, rotated, or revoked.
-- **JWT validation uses `Validation::default()`**, which checks expiry and signature but
-  no issuer or audience, so a token minted by any service sharing the secret is accepted.
-- **No rate limiting, no migrations, no tests, no CI.** There is nothing to stop a
-  brute-force attempt against login once it is implemented, no schema to create the
-  `users` table the repository trait implies, and no automated check that any of the
-  security primitives behave as described.
-- **The secret is symmetric (HS256) and shared.** Every service that verifies a token can
-  also mint one; an asymmetric scheme would be needed before distributing verification
-  beyond a trust boundary.
+This is an architecture exercise, not an audited banking system. It has never
+been penetration tested, has no third-party security review, and is not running
+anywhere. Treat it as a demonstration of how these mechanisms fit together, and
+do not put it in front of anything that matters.
+
+Specifically:
+
+- **Signing is symmetric (HS256).** Every service holding the secret can mint
+  tokens as well as verify them. An asymmetric scheme is what you would need
+  before distributing verification past a trust boundary, and it is not built.
+- **There is no rate limiting.** Argon2id makes each sign-in guess expensive,
+  which is not the same as bounding how many can be attempted.
+- **There is no audit log.** Revocations, role changes and reuse detections are
+  written to the structured log with the user id attached, but there is no
+  queryable, tamper-evident record of who did what.
+- **The permission cache is per instance.** Its invalidation is local, so
+  several instances behind a load balancer would each hold their own copy for up
+  to `AUTH_PERMISSION_CACHE_SECONDS` after an edit made elsewhere.
+- **There is no email verification, password reset, or multi-factor
+  authentication.** An address is taken at face value at registration.
+- **Nothing here has been load tested.** No throughput or latency figure is
+  claimed anywhere in this repository, because none has been measured.
+- **The compose file ships development credentials in plaintext.** They are
+  placeholders and are unsafe anywhere but a local machine.
+- **The browser demo is a demonstration, not a reference client.** It keeps
+  tokens in memory in a single page and makes no attempt at the storage and
+  XSS-hardening a real front end would need.
 
 ## License
 
-MIT
+MIT — see [LICENSE](LICENSE).

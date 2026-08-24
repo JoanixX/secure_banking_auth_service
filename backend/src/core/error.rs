@@ -1,0 +1,40 @@
+use uuid::Uuid;
+
+use crate::domain::permission::Permission;
+
+/// Failures the core can produce. The API layer maps these onto status codes;
+/// nothing here knows what HTTP is.
+#[derive(Debug, thiserror::Error)]
+pub enum ServiceError {
+    #[error("email already registered")]
+    EmailAlreadyRegistered,
+
+    #[error("invalid credentials")]
+    InvalidCredentials,
+
+    #[error("account is deactivated")]
+    AccountDeactivated,
+
+    #[error("refresh token is not valid")]
+    InvalidRefreshToken,
+
+    #[error("refresh token was already used; the session family has been revoked")]
+    RefreshTokenReuseDetected,
+
+    #[error("access token has been revoked")]
+    TokenRevoked,
+
+    #[error("missing permission: {0}")]
+    PermissionDenied(Permission),
+
+    #[error("user {0} not found")]
+    UserNotFound(Uuid),
+
+    #[error("{0}")]
+    Validation(String),
+
+    #[error(transparent)]
+    Internal(#[from] anyhow::Error),
+}
+
+pub type ServiceResult<T> = Result<T, ServiceError>;

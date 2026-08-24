@@ -1,6 +1,6 @@
 use std::str::FromStr;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::Json;
 use uuid::Uuid;
@@ -11,7 +11,7 @@ use crate::api::dtos::admin::{
 };
 use crate::api::dtos::auth::UserResponse;
 use crate::api::error::{ApiError, ApiResult};
-use crate::api::extract::{AuthenticatedUser, ValidatedJson};
+use crate::api::extract::{ApiPath, ApiQuery, AuthenticatedUser, ValidatedJson};
 use crate::api::state::AppState;
 use crate::core::error::ServiceError;
 use crate::domain::permission::Permission;
@@ -19,7 +19,7 @@ use crate::domain::user::UserRole;
 
 pub async fn list_users(
     State(state): State<AppState>,
-    Query(query): Query<ListUsersQuery>,
+    ApiQuery(query): ApiQuery<ListUsersQuery>,
 ) -> ApiResult<Json<Vec<UserResponse>>> {
     let users = state
         .admin
@@ -31,7 +31,7 @@ pub async fn list_users(
 
 pub async fn get_user(
     State(state): State<AppState>,
-    Path(id): Path<Uuid>,
+    ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<Json<UserResponse>> {
     let user = state.admin.get_user(id).await?;
 
@@ -41,7 +41,7 @@ pub async fn get_user(
 pub async fn update_role(
     State(state): State<AppState>,
     caller: AuthenticatedUser,
-    Path(id): Path<Uuid>,
+    ApiPath(id): ApiPath<Uuid>,
     ValidatedJson(payload): ValidatedJson<UpdateRoleRequest>,
 ) -> ApiResult<Json<UserResponse>> {
     let user = state
@@ -55,7 +55,7 @@ pub async fn update_role(
 pub async fn update_status(
     State(state): State<AppState>,
     caller: AuthenticatedUser,
-    Path(id): Path<Uuid>,
+    ApiPath(id): ApiPath<Uuid>,
     ValidatedJson(payload): ValidatedJson<UpdateStatusRequest>,
 ) -> ApiResult<Json<UserResponse>> {
     let user = state
@@ -68,7 +68,7 @@ pub async fn update_status(
 
 pub async fn list_sessions(
     State(state): State<AppState>,
-    Path(id): Path<Uuid>,
+    ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<Json<Vec<SessionResponse>>> {
     let sessions = state.admin.list_sessions(id).await?;
 
@@ -80,7 +80,7 @@ pub async fn list_sessions(
 pub async fn revoke_sessions(
     State(state): State<AppState>,
     caller: AuthenticatedUser,
-    Path(id): Path<Uuid>,
+    ApiPath(id): ApiPath<Uuid>,
 ) -> ApiResult<StatusCode> {
     state.admin.revoke_sessions(caller.user_id, id).await?;
 
@@ -110,7 +110,7 @@ pub async fn list_role_grants(
 pub async fn replace_role_permissions(
     State(state): State<AppState>,
     caller: AuthenticatedUser,
-    Path(role): Path<String>,
+    ApiPath(role): ApiPath<String>,
     ValidatedJson(payload): ValidatedJson<ReplacePermissionsRequest>,
 ) -> ApiResult<StatusCode> {
     let role = UserRole::from_str(&role)

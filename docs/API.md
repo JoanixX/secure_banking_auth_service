@@ -180,10 +180,17 @@ Every failure uses one shape. `error` is a stable code a client may branch on;
 | `validation_failed` | 422 | A field broke a stated rule. |
 | `internal_error` | 500 | Something failed server-side. The cause is logged, never returned. |
 
-A request to a path that matches no route answers `404` with no body, including
-under `/api/v1/admin`: the permission guards are attached with `route_layer`, so
-they do not run for unmatched paths and cannot turn a typo into an
-authorization error.
+A malformed path segment or query parameter — a user id that is not a UUID, a
+non-numeric `limit` — answers `400` `bad_request` in the same envelope. Axum's
+built-in rejections would answer with a plain-text body, so they are wrapped to
+keep the service to one error shape.
+
+Two responses do not carry the envelope, both produced by the router before any
+handler runs: a path that matches no route answers `404` with an empty body, and
+a known path with the wrong method answers `405`. The `404` case includes
+`/api/v1/admin`: the permission guards are attached with `route_layer`, so they
+do not run for unmatched paths and cannot turn a typo into an authorization
+error.
 
 ## Status code choices
 

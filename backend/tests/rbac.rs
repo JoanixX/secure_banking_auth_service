@@ -459,3 +459,55 @@ async fn an_administrative_route_reports_a_missing_user_as_not_found() {
     assert_eq!(status, StatusCode::NOT_FOUND);
     assert_eq!(error_code(&body), "user_not_found");
 }
+
+#[tokio::test]
+async fn a_malformed_path_or_query_uses_the_same_error_shape_as_everything_else() {
+    let app = TestApp::new();
+    let admin = app
+        .signed_in_as(
+            "root@bank.example",
+            "administrator-password",
+            UserRole::Admin,
+        )
+        .await;
+    let token = access_token(&admin);
+
+    // Axum's own Path and Query rejections answer with a plain-text body. These
+    // are wrapped so the service has exactly one error shape rather than one
+    // shape and an exception.
+    let (status, body) = app
+        .request("GET", "/api/v1/admin/users/not-a-uuid", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error_code(&body), "bad_request");
+
+    let (status, body) = app
+        .request("GET", "/api/v1/admin/users?limit=many", None, Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error_code(&body), "bad_request");
+}
+
+#[tokio::test]
+async fn an_out_of_range_page_size_is_clamped_rather_than_refused() {
+    let app = TestApp::new();
+    let admin = app
+        .signed_in_as(
+            "root@bank.example",
+            "administrator-password",
+            UserRole::Admin,
+        )
+        .await;
+
+    let (status, users) = app
+        .request(
+            "GET",
+            "/api/v1/admin/users?limit=100000&offset=-5",
+            None,
+            Some(&access_token(&admin)),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(users.as_array().unwrap().len() <= 100);
+}

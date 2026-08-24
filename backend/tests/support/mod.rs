@@ -192,7 +192,7 @@ impl RefreshTokenRepository for InMemoryRefreshTokenRepository {
             .filter(|record| record.user_id == user_id)
             .cloned()
             .collect();
-        found.sort_by(|a, b| b.issued_at.cmp(&a.issued_at));
+        found.sort_by_key(|record| std::cmp::Reverse(record.issued_at));
         Ok(found)
     }
 }

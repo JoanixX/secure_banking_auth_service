@@ -1,37 +1,359 @@
-const API_URL = "http://localhost:3000/api/v1/auth";
+// Browser demo for the token lifecycle.
+//
+// Tokens are held in memory for the life of the page and never written to
+// localStorage. That is a deliberate simplification rather than a
+// recommendation: a real front end has storage and XSS concerns this page does
+// not address, and the README says so.
 
-async function login() {
-  const email = document.getElementById("email").value;
-  const password = document.getElementById("password").value;
-  const resultDiv = document.getElementById("result");
+const session = {
+  accessToken: null,
+  refreshToken: null,
+  spentRefreshToken: null,
+  userId: null,
+};
 
-  resultDiv.textContent = "Procesando...";
+const elements = {
+  apiBase: document.getElementById("api-base"),
+  email: document.getElementById("email"),
+  password: document.getElementById("password"),
+  runAll: document.getElementById("run-all"),
+  reset: document.getElementById("reset"),
+  steps: document.getElementById("steps"),
+  state: document.getElementById("state"),
+  log: document.getElementById("log"),
+};
+
+/// Each step names what it expects, so a rejection that is supposed to happen
+/// is reported as the step working rather than as an error.
+const steps = [
+  {
+    title: "The service is up",
+    expectation: "200",
+    run: () => send("GET", "/health"),
+  },
+  {
+    title: "Register a new account",
+    expectation: "201",
+    note: "Self-registration always lands in the user role; nothing in the request can ask for another.",
+    run: async () => {
+      const result = await send("POST", "/api/v1/auth/register", {
+        email: elements.email.value,
+        password: elements.password.value,
+      });
+      if (result.body && result.body.id) {
+        session.userId = result.body.id;
+      }
+      return result;
+    },
+  },
+  {
+    title: "Register the same address again",
+    expectation: "409 email_already_registered",
+    run: () =>
+      send("POST", "/api/v1/auth/register", {
+        email: elements.email.value,
+        password: elements.password.value,
+      }),
+  },
+  {
+    title: "Sign in",
+    expectation: "200",
+    note: "Opens a refresh-token chain. The access token is a JWT; the refresh token is opaque.",
+    run: async () => {
+      const result = await send("POST", "/api/v1/auth/login", {
+        email: elements.email.value,
+        password: elements.password.value,
+      });
+      captureTokens(result.body);
+      return result;
+    },
+  },
+  {
+    title: "Sign in with the wrong password",
+    expectation: "401 invalid_credentials",
+    note: "An unknown address answers identically, so this endpoint cannot be used to discover which addresses have accounts.",
+    run: () =>
+      send("POST", "/api/v1/auth/login", {
+        email: elements.email.value,
+        password: "not-the-password",
+      }),
+  },
+  {
+    title: "Read the protected profile",
+    expectation: "200",
+    run: () => send("GET", "/api/v1/me", null, session.accessToken),
+  },
+  {
+    title: "Read the profile with no token",
+    expectation: "401 unauthenticated",
+    run: () => send("GET", "/api/v1/me"),
+  },
+  {
+    title: "Reach an administrative route as an ordinary user",
+    expectation: "403 permission_denied",
+    note: "Authentication succeeded. What failed is authorization: the user role does not hold users:read.",
+    run: () => send("GET", "/api/v1/admin/users", null, session.accessToken),
+  },
+  {
+    title: "Rotate the refresh token",
+    expectation: "200",
+    note: "The presented token is spent by this call and its successor takes its place in the same family.",
+    run: async () => {
+      session.spentRefreshToken = session.refreshToken;
+      const result = await send("POST", "/api/v1/auth/refresh", {
+        refresh_token: session.refreshToken,
+      });
+      captureTokens(result.body);
+      return result;
+    },
+  },
+  {
+    title: "Present the spent refresh token again",
+    expectation: "401 refresh_token_reuse_detected",
+    note: "Only a party that captured the token earlier can do this, so the whole family is revoked rather than the request merely refused.",
+    run: () =>
+      send("POST", "/api/v1/auth/refresh", {
+        refresh_token: session.spentRefreshToken,
+      }),
+  },
+  {
+    title: "Use the access token issued moments ago",
+    expectation: "401 token_revoked",
+    note: "Still correctly signed, still unexpired. It is refused because the service now says so.",
+    run: () => send("GET", "/api/v1/me", null, session.accessToken),
+  },
+  {
+    title: "Sign in again after the chain was burned",
+    expectation: "200",
+    run: async () => {
+      const result = await send("POST", "/api/v1/auth/login", {
+        email: elements.email.value,
+        password: elements.password.value,
+      });
+      captureTokens(result.body);
+      return result;
+    },
+  },
+  {
+    title: "Sign out",
+    expectation: "204",
+    run: () =>
+      send(
+        "POST",
+        "/api/v1/auth/logout",
+        { refresh_token: session.refreshToken },
+        session.accessToken,
+      ),
+  },
+  {
+    title: "Read the profile after signing out",
+    expectation: "401 token_revoked",
+    run: () => send("GET", "/api/v1/me", null, session.accessToken),
+  },
+  {
+    title: "Refresh the closed chain",
+    expectation: "401 invalid_refresh_token",
+    run: () =>
+      send("POST", "/api/v1/auth/refresh", {
+        refresh_token: session.refreshToken,
+      }),
+  },
+];
+
+function captureTokens(body) {
+  if (!body) return;
+  if (body.access_token) session.accessToken = body.access_token;
+  if (body.refresh_token) session.refreshToken = body.refresh_token;
+}
+
+async function send(method, path, body, bearer) {
+  const url = elements.apiBase.value.replace(/\/$/, "") + path;
+  const headers = {};
+  if (bearer) headers.Authorization = `Bearer ${bearer}`;
+  if (body !== undefined && body !== null) headers["Content-Type"] = "application/json";
+
+  const request = { method, headers };
+  if (body !== undefined && body !== null) request.body = JSON.stringify(body);
 
   try {
-    const response = await fetch(`${API_URL}/login`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password }),
-    });
+    const response = await fetch(url, request);
+    const text = await response.text();
 
-    const data = await response.json(); // ojo: el endpoint mock devuelve texto o json según implementación
-
-    // manejamos la respuesta (en el mock actual devolvemos texto plano en un caso y nada en otro, ajustamos)
-    resultDiv.textContent = JSON.stringify(data, null, 2);
-
-    if (response.ok) {
-      // mostrar área segura (simulado)
-      // en un caso real guardaríamos el token en localStorage/cookie
+    let parsed = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = text;
+      }
     }
+
+    return { ok: true, status: response.status, body: parsed, method, path, sent: body, bearer };
   } catch (error) {
-    resultDiv.textContent = "Error: " + error.message;
+    // A network-level failure is usually the service not being up yet, or the
+    // browser blocking the request because the origin is not in
+    // AUTH_CORS_ALLOWED_ORIGINS.
+    return { ok: false, status: null, error: String(error), method, path, sent: body, bearer };
   }
 }
 
-function testProtected() {
-  alert("Aquí se enviaría el token en el header Authorization: Bearer <token>");
+function describe(result) {
+  if (!result.ok) return `${result.error}`;
+  const code = result.body && result.body.error ? ` ${result.body.error}` : "";
+  return `${result.status}${code}`;
 }
 
-function logout() {
-  location.reload();
+function verdict(result, expectation) {
+  if (!result.ok) return { label: "unreachable", kind: "unexpected" };
+
+  const actual = describe(result);
+  if (actual !== expectation) return { label: actual, kind: "unexpected" };
+
+  return {
+    label: actual,
+    kind: result.status >= 400 ? "rejected" : "pass",
+  };
 }
+
+function renderSteps() {
+  elements.steps.innerHTML = "";
+  steps.forEach((step, index) => {
+    const item = document.createElement("li");
+    item.id = `step-${index}`;
+
+    const title = document.createElement("span");
+    title.className = "title";
+    title.textContent = step.title;
+
+    const expectation = document.createElement("span");
+    expectation.className = "expectation";
+    expectation.textContent = `expects ${step.expectation}`;
+
+    const badge = document.createElement("span");
+    badge.className = "badge";
+    badge.textContent = "not run";
+
+    item.append(title, expectation, badge);
+    elements.steps.append(item);
+  });
+}
+
+function markStep(index, result, expectation) {
+  const badge = document.querySelector(`#step-${index} .badge`);
+  const outcome = verdict(result, expectation);
+  badge.className = `badge ${outcome.kind}`;
+  badge.textContent = outcome.label;
+}
+
+function renderState() {
+  const rows = [
+    ["User id", session.userId],
+    ["Access token", session.accessToken],
+    ["Refresh token", session.refreshToken],
+    ["Spent refresh token", session.spentRefreshToken],
+  ];
+
+  elements.state.innerHTML = "";
+  for (const [name, value] of rows) {
+    const term = document.createElement("dt");
+    term.textContent = name;
+
+    const definition = document.createElement("dd");
+    definition.textContent = value ? abbreviate(value) : "—";
+
+    elements.state.append(term, definition);
+  }
+}
+
+function abbreviate(value) {
+  return value.length > 56 ? `${value.slice(0, 28)}…${value.slice(-12)}` : value;
+}
+
+function logEntry(step, result) {
+  if (elements.log.querySelector(".empty")) elements.log.innerHTML = "";
+
+  const entry = document.createElement("article");
+  entry.className = "entry";
+
+  const head = document.createElement("div");
+  head.className = "entry-head";
+
+  const badge = document.createElement("span");
+  const outcome = verdict(result, step.expectation);
+  badge.className = `badge ${outcome.kind}`;
+  badge.textContent = outcome.label;
+
+  const path = document.createElement("span");
+  path.className = "path";
+  path.textContent = `${result.method} ${result.path}${result.bearer ? "  ·  Bearer token sent" : ""}`;
+
+  head.append(badge, path);
+  entry.append(head);
+
+  if (result.sent) {
+    entry.append(block("request", result.sent));
+  }
+  if (result.ok && result.body !== null) {
+    entry.append(block("response", result.body));
+  }
+  if (!result.ok) {
+    entry.append(block("error", result.error));
+  }
+
+  if (step.note) {
+    const note = document.createElement("p");
+    note.className = "note";
+    note.textContent = step.note;
+    entry.append(note);
+  }
+
+  elements.log.append(entry);
+  elements.log.scrollTop = elements.log.scrollHeight;
+}
+
+function block(label, payload) {
+  const wrapper = document.createElement("div");
+
+  const caption = document.createElement("div");
+  caption.className = "label";
+  caption.textContent = label;
+
+  const pre = document.createElement("pre");
+  pre.textContent =
+    typeof payload === "string" ? payload : JSON.stringify(payload, null, 2);
+
+  wrapper.append(caption, pre);
+  return wrapper;
+}
+
+async function runAll() {
+  elements.runAll.disabled = true;
+  elements.log.innerHTML = "";
+
+  for (const [index, step] of steps.entries()) {
+    const result = await step.run();
+    markStep(index, result, step.expectation);
+    logEntry(step, result);
+    renderState();
+  }
+
+  elements.runAll.disabled = false;
+}
+
+function reset() {
+  session.accessToken = null;
+  session.refreshToken = null;
+  session.spentRefreshToken = null;
+  session.userId = null;
+
+  elements.email.value = `casey-${Math.random().toString(36).slice(2, 8)}@bank.example`;
+  elements.log.innerHTML = '<p class="empty">Nothing sent yet.</p>';
+
+  renderSteps();
+  renderState();
+}
+
+elements.runAll.addEventListener("click", runAll);
+elements.reset.addEventListener("click", reset);
+
+reset();

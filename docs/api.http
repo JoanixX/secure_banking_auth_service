@@ -1,0 +1,260 @@
+# Executable walkthrough of the whole flow: register, sign in, reach a
+# protected resource, rotate, revoke, and confirm the revocation holds.
+#
+# Run the requests in order with the REST Client extension for VS Code, or with
+# the JetBrains HTTP client. Both substitute {{variables}} and both can capture
+# a value from a response, which is what the @name annotations below are for.
+#
+# Bring the stack up first:
+#     docker compose up --build
+
+@host = http://localhost:3000
+@admin_email = admin@bank.example
+@admin_password = local-admin-password
+@email = casey@bank.example
+@password = correct-horse-battery
+
+### 0. The service is up.
+GET {{host}}/health
+
+### 1. Register. Self-registration always lands in the `user` role.
+# Expect 201 and a user object with no password hash in it.
+POST {{host}}/api/v1/auth/register
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+### 1b. Registering the same address again is refused.
+# Expect 409 email_already_registered.
+POST {{host}}/api/v1/auth/register
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+### 1c. A password below the stated minimum is refused.
+# Expect 422 validation_failed. The rule is declared on the DTO and enforced by
+# the extractor, not merely documented.
+POST {{host}}/api/v1/auth/register
+Content-Type: application/json
+
+{
+  "email": "short-password@bank.example",
+  "password": "short"
+}
+
+### 2. Sign in. Opens a new refresh-token chain.
+# @name login
+POST {{host}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+@access_token = {{login.response.body.access_token}}
+@refresh_token = {{login.response.body.refresh_token}}
+
+### 2b. A wrong password is indistinguishable from an unknown address.
+# Both answer 401 invalid_credentials, so this endpoint cannot be used to find
+# out which addresses have accounts.
+POST {{host}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "not-the-password"
+}
+
+### 3. Reach a protected resource.
+# Expect 200 and the caller's permissions alongside their profile.
+GET {{host}}/api/v1/me
+Authorization: Bearer {{access_token}}
+
+### 3b. The same resource without a token.
+# Expect 401 unauthenticated.
+GET {{host}}/api/v1/me
+
+### 3c. An administrative route with an ordinary user's token.
+# Expect 403 permission_denied, naming users:read. Authentication succeeded;
+# authorization is what failed.
+GET {{host}}/api/v1/admin/users
+Authorization: Bearer {{access_token}}
+
+### 4. Rotate. The presented refresh token is spent by this call.
+# @name refreshed
+POST {{host}}/api/v1/auth/refresh
+Content-Type: application/json
+
+{
+  "refresh_token": "{{refresh_token}}"
+}
+
+@rotated_access = {{refreshed.response.body.access_token}}
+@rotated_refresh = {{refreshed.response.body.refresh_token}}
+
+### 4b. The new access token works.
+GET {{host}}/api/v1/me
+Authorization: Bearer {{rotated_access}}
+
+### 5. Present the spent refresh token a second time.
+# Expect 401 refresh_token_reuse_detected. Only a party that captured the token
+# earlier can do this, so the entire chain is revoked rather than the request
+# simply being refused.
+POST {{host}}/api/v1/auth/refresh
+Content-Type: application/json
+
+{
+  "refresh_token": "{{refresh_token}}"
+}
+
+### 6. The successor the legitimate holder was carrying is gone too.
+# Expect 401 invalid_refresh_token. The service cannot tell the thief from the
+# victim, so neither keeps the session.
+POST {{host}}/api/v1/auth/refresh
+Content-Type: application/json
+
+{
+  "refresh_token": "{{rotated_refresh}}"
+}
+
+### 7. The access token issued alongside it is refused as well.
+# Expect 401 token_revoked. The token is still correctly signed and has not
+# expired; it is refused because the service now says so.
+GET {{host}}/api/v1/me
+Authorization: Bearer {{rotated_access}}
+
+### 8. Sign in again to continue.
+# @name relogin
+POST {{host}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{email}}",
+  "password": "{{password}}"
+}
+
+@session_access = {{relogin.response.body.access_token}}
+@session_refresh = {{relogin.response.body.refresh_token}}
+
+### 9. Sign out, closing this chain and denying this access token.
+POST {{host}}/api/v1/auth/logout
+Authorization: Bearer {{session_access}}
+Content-Type: application/json
+
+{
+  "refresh_token": "{{session_refresh}}"
+}
+
+### 10. Access after revocation.
+# Expect 401 token_revoked.
+GET {{host}}/api/v1/me
+Authorization: Bearer {{session_access}}
+
+### 10b. And the chain cannot be refreshed either.
+# Expect 401 invalid_refresh_token.
+POST {{host}}/api/v1/auth/refresh
+Content-Type: application/json
+
+{
+  "refresh_token": "{{session_refresh}}"
+}
+
+# ---------------------------------------------------------------------------
+# Administrative flow. Requires the bootstrap administrator, which
+# docker-compose creates on an empty database.
+# ---------------------------------------------------------------------------
+
+### 11. Sign in as the administrator.
+# @name adminLogin
+POST {{host}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{admin_email}}",
+  "password": "{{admin_password}}"
+}
+
+@admin_token = {{adminLogin.response.body.access_token}}
+
+### 12. List users. Copy an id from the response into the variable below.
+GET {{host}}/api/v1/admin/users?limit=10
+Authorization: Bearer {{admin_token}}
+
+@user_id = paste-a-user-id-here
+
+### 13. The current role-to-permission grants.
+GET {{host}}/api/v1/admin/roles
+Authorization: Bearer {{admin_token}}
+
+### 14. Promote a user. This also ends their sessions, because their live
+### tokens still assert the old role.
+PATCH {{host}}/api/v1/admin/users/{{user_id}}/role
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+
+{
+  "role": "moderator"
+}
+
+### 15. Inspect that user's sessions. Digests are never returned.
+GET {{host}}/api/v1/admin/users/{{user_id}}/sessions
+Authorization: Bearer {{admin_token}}
+
+### 16. Force every session of that user closed.
+POST {{host}}/api/v1/admin/users/{{user_id}}/revoke-sessions
+Authorization: Bearer {{admin_token}}
+
+### 17. Deactivate an account. Sessions end and new sign-ins are refused.
+PATCH {{host}}/api/v1/admin/users/{{user_id}}/status
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+
+{
+  "is_active": false
+}
+
+### 18. Grant a permission to a role at runtime, with no redeploy.
+PUT {{host}}/api/v1/admin/roles/user/permissions
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+
+{
+  "permissions": ["profile:read", "users:read"]
+}
+
+### 19. An unknown permission name is rejected, not silently dropped.
+# Expect 422 validation_failed.
+PUT {{host}}/api/v1/admin/roles/user/permissions
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+
+{
+  "permissions": ["profile:read", "users:delete"]
+}
+
+### 20. The admin role cannot be stripped of the permission that edits grants.
+# Expect 422 validation_failed: removing it would make the grant table
+# unreachable through the API.
+PUT {{host}}/api/v1/admin/roles/admin/permissions
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+
+{
+  "permissions": ["profile:read"]
+}
+
+### 21. Restore the default user grants.
+PUT {{host}}/api/v1/admin/roles/user/permissions
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+
+{
+  "permissions": ["profile:read"]
+}

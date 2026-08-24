@@ -1,46 +1,66 @@
-<!doctype html>
-<html lang="es">
+<!DOCTYPE html>
+<html lang="en">
   <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Secure Auth Demo</title>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Secure Banking Auth Service — flow demo</title>
     <link rel="stylesheet" href="style.css" />
   </head>
   <body>
-    <div class="container">
-      <h1>Auth Service Demo</h1>
+    <header>
+      <h1>Secure Banking Auth Service</h1>
+      <p class="lede">
+        A live walkthrough of the token lifecycle against the running API. Each
+        step shows the request it sends and the raw response it gets back,
+        including the ones that are supposed to fail.
+      </p>
+    </header>
 
-      <div id="auth-forms">
-        <div class="card">
-          <h2>Login</h2>
-          <input
-            type="email"
-            id="email"
-            placeholder="Email"
-            value="test@example.com"
-          />
-          <input
-            type="password"
-            id="password"
-            placeholder="Password"
-            value="password123"
-          />
-          <button onclick="login()">Ingresar</button>
+    <main>
+      <section class="panel">
+        <h2>Setup</h2>
+        <div class="field-row">
+          <label>
+            API base
+            <input id="api-base" type="text" value="http://localhost:3000" />
+          </label>
+          <label>
+            Email
+            <input id="email" type="email" />
+          </label>
+          <label>
+            Password
+            <input id="password" type="text" value="correct-horse-battery" />
+          </label>
         </div>
-
-        <div class="card">
-          <h2>Resultado</h2>
-          <pre id="result">Esperando acción...</pre>
+        <div class="actions">
+          <button id="run-all" class="primary" type="button">Run the whole flow</button>
+          <button id="reset" type="button">Reset</button>
         </div>
-      </div>
+        <p class="hint">
+          The email is randomized on load so the flow can be run repeatedly
+          without colliding with an account from a previous run.
+        </p>
+      </section>
 
-      <div id="protected-section" class="hidden">
-        <h2>Área Segura</h2>
-        <p>Token: <span id="token-display"></span></p>
-        <button onclick="testProtected()">Probar Endpoint Protegido</button>
-        <button onclick="logout()">Cerrar Sesión</button>
-      </div>
-    </div>
+      <section class="panel">
+        <h2>Steps</h2>
+        <ol id="steps" class="steps"></ol>
+      </section>
+
+      <section class="panel">
+        <h2>Session state</h2>
+        <dl id="state" class="state"></dl>
+      </section>
+
+      <section class="panel">
+        <h2>Transcript</h2>
+        <div id="log" class="log">
+          <p class="empty">Nothing sent yet.</p>
+        </div>
+      </section>
+    </main>
+
     <script src="app.js"></script>
   </body>
 </html>

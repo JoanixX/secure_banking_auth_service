@@ -1,37 +1,34 @@
-# etapa de construcción (build stage)
-FROM rust:1.75-slim-bookworm as builder
-
-WORKDIR /usr/src/app
-
-# copiamos solo los archivos de dependencias para cachear el build
-COPY Cargo.toml Cargo.lock ./
-# creamos un dummy main para compilar las dependencias
-RUN mkdir src && echo "fn main() {}" > src/main.rs
-RUN cargo build --release
-
-# ahora copiamos el código real
-COPY src ./src
-COPY config ./config
-# tocamos el main para forzar recompilación
-RUN touch src/main.rs
-RUN cargo build --release
-
-# etapa final (runtime stage)
-# usamos distroless o debian slim para seguridad (menos superficie de ataque)
-FROM debian:bookworm-slim
-
-# instalamos dependencias mínimas si fuera necesario (openssl, etc)
-RUN apt-get update && apt-get install -y libssl-dev ca-certificates && rm -rf /var/lib/apt/lists/*
+FROM rust:1-slim-bookworm AS builder
 
 WORKDIR /app
 
-# copiamos el binario
-COPY --from=builder /usr/src/app/target/release/secure_auth_service .
-# copiamos la configuración
-COPY config ./config
+# Dependencies are compiled against the manifest alone first, so editing source
+# does not invalidate that layer.
+COPY Cargo.toml Cargo.lock ./
+RUN mkdir -p src && echo "fn main() {}" > src/main.rs && touch src/lib.rs
+RUN cargo build --release --locked
 
-# usuario no root por seguridad
-RUN useradd -m appuser
+COPY src ./src
+# `sqlx::migrate!` reads this directory at compile time and embeds the files in
+# the binary, so the migrations have to be present for the build, not just at
+# run time.
+COPY migrations ./migrations
+RUN touch src/main.rs src/lib.rs
+RUN cargo build --release --locked
+
+FROM debian:bookworm-slim
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Nothing in the service needs root, and a compromise of the process should not
+# start as one.
+RUN useradd --create-home --user-group appuser
+
+COPY --from=builder /app/target/release/secure_auth_service /usr/local/bin/secure_auth_service
+
 USER appuser
+EXPOSE 3000
 
-CMD ["./secure_auth_service"]
+CMD ["secure_auth_service"]

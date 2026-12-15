@@ -10,8 +10,36 @@ that has already been granted.
 
 ## Security model
 
-Most of what this service does is ordinary. The part worth reading is what it
-does about credentials that have already been issued and have then gone wrong.
+The runnable baseline is a Rust/Axum portfolio demo with PostgreSQL, Redis and
+Docker. Its public registration and bearer-token flow remain available to the
+local demo. The [identity design](docs/design/identity.md) specifies the target
+invitation and multi-client flows. The [incident design](docs/design/incidents.md)
+defines escalation, revocation and recovery. The [file map](docs/design/scaffolding.md)
+explains existing and proposed responsibilities and their verification order.
+
+### Threat model and audit
+
+Assume public endpoints receive credential stuffing and brute-force attempts,
+bearer credentials can leak, and legitimate users can attempt cross-team access.
+Treat client applications, resource APIs, privileged operators and the
+notification provider as separate trust boundaries. An unavailable or stale
+authorization dependency can invalidate a decision even when signature
+verification succeeds.
+
+| Threat or requirement | Current behavior | Pending design work |
+| --- | --- | --- |
+| Password guessing and enrollment abuse | Argon2id and generic sign-in errors. Public self-registration. | Bound concurrent hashing, add layered rate limiting, and replace public signup with invitations and administrator MFA. |
+| Refresh theft or replay | Hashed single-use refresh tokens, atomic rotation and family revocation. A concurrent duplicate can terminate the family. | Serialize refresh on the client, require reauthentication on ambiguous replay, and evaluate sender binding before permitting retry recovery. |
+| Access theft and stale decisions | HS256 JWTs, 15-minute default expiry and Redis revocation checks. Missing Redis keys imply no deny entry and a version of zero. | Durable versions and fail-closed enforcement with a measured containment target under 10 seconds after a decision. |
+| Cross-application or delegated privilege | Single configured audience and global role-based permissions. | Asymmetric signing, client policies, OAuth authorization code with PKCE, application scopes and resource-level delegation. |
+| Incident handling and audit | Structured operational events and session revocation. | Durable audit, priority manager notification, authenticated quorum, account suspension and controlled recovery. |
+
+The design work makes the intended controls and rollout gates reviewable.
+Implementing those controls changes persisted state, client contracts and
+administrative workflows and is deferred to later changes. The trade-offs are
+explicit: online revocation reduces exposure and adds an availability
+dependency, while strict refresh reuse handling contains ambiguous replay at
+the cost of reauthentication after a lost response.
 
 ### A stolen refresh token is detected, not just tolerated
 
@@ -29,7 +57,8 @@ exchanged twice, which cannot happen in normal operation.
 It cannot tell which party is the thief, so it does not try. The whole family is
 revoked, the user's token version is incremented, and both sides have to sign in
 again. The legitimate user loses one session; the attacker loses their foothold.
-Sessions opened from other devices are separate families and survive.
+Other refresh families can still renew if the account remains active. Access
+tokens from those sessions are also retired by the user-wide version bump.
 
 The race is closed in the database rather than in Rust: rotation is a
 conditional `UPDATE ... WHERE used_at IS NULL` inside a transaction, so two
@@ -209,9 +238,10 @@ Specifically:
 - **There is no audit log.** Revocations, role changes and reuse detections are
   written to the structured log with the user id attached, but there is no
   queryable, tamper-evident record of who did what.
-- **The permission cache is per instance.** Its invalidation is local, so
-  several instances behind a load balancer would each hold their own copy for up
-  to `AUTH_PERMISSION_CACHE_SECONDS` after an edit made elsewhere.
+- **Permission decisions depend on Redis cache freshness.** The adapter uses
+  shared Redis keys and deletes the role key on edits. A concurrent stale read
+  can repopulate the key, so invalidation alone does not establish a propagation
+  bound.
 - **There is no email verification, password reset, or multi-factor
   authentication.** An address is taken at face value at registration.
 - **Nothing here has been load tested.** No throughput or latency figure is

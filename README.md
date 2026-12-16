@@ -11,8 +11,8 @@ that has already been granted.
 ## Security model
 
 The runnable baseline is a Rust/Axum portfolio demo with PostgreSQL, Redis and
-Docker. New accounts require an administrator invitation. Existing accounts
-continue to sign in with their current credentials. The [identity design](docs/design/identity.md) specifies the target
+Docker. New accounts require an administrator invitation. Administrators also
+need a time-based one-time password (TOTP) at sign-in. The [identity design](docs/design/identity.md) specifies the target
 invitation and multi-client flows. The [incident design](docs/design/incidents.md)
 defines escalation, revocation and recovery. The [file map](docs/design/scaffolding.md)
 explains existing and proposed responsibilities and their verification order.
@@ -28,7 +28,7 @@ verification succeeds.
 
 | Threat or requirement | Current behavior | Pending design work |
 | --- | --- | --- |
-| Password guessing and enrollment abuse | Argon2id, generic sign-in errors and one-time invitations. | Bound concurrent hashing, add layered rate limiting, verify addresses and require administrator MFA. |
+| Password guessing and enrollment abuse | Argon2id, bounded login hashing, shared account and IP limits, administrator TOTP and one-time invitations. | Verify addresses, protect other endpoints and add phishing-resistant factors. |
 | Refresh theft or replay | Hashed single-use refresh tokens, atomic rotation and family revocation. A concurrent duplicate can terminate the family. | Serialize refresh on the client, require reauthentication on ambiguous replay, and evaluate sender binding before permitting retry recovery. |
 | Access theft and stale decisions | HS256 JWTs, 15-minute default expiry and Redis revocation checks. Missing Redis keys imply no deny entry and a version of zero. | Durable versions and fail-closed enforcement with a measured containment target under 10 seconds after a decision. |
 | Cross-application or delegated privilege | Single JWT audience, platform roles and per-team delegation checked in PostgreSQL. | Asymmetric signing, client policies, OAuth authorization code with PKCE and object-level checks in resource services. |
@@ -69,7 +69,7 @@ and the other is handled as a reuse.
 
 A JWT is a signed statement about the past, and its holder cannot be made to
 forget it. That is the well-known cost of stateless tokens, and it is why every
-token this service mints carries two extra claims.
+access token carries session claims including `jti`, `ver` and `mfa_verified`.
 
 `jti` is a unique token id. Denying one specific token — a sign-out — writes
 `revoked:jti:<id>` to Redis with a TTL equal to the token's remaining life, so
@@ -143,6 +143,40 @@ time either. The `User` entity marks `password_hash` as `skip_serializing`, and
 responses are built field by field from an explicit DTO rather than by
 serializing the entity, so a hash cannot reach a client even by accident.
 
+### Administrator sign-in and detection
+
+The `admin` and `super_admin` roles require TOTP on every new login. An
+operator verifies the administrator independently and provisions a random
+160-bit seed through a private terminal. PostgreSQL stores the seed encrypted
+with AES-256-GCM and the account UUID as associated data. Protect the
+independent encryption key and its backup separately from the database.
+
+The first successful login confirms setup. The server accepts six digits
+using SHA-1 and 30-second steps with one step of clock drift in either
+direction. A conditional PostgreSQL update consumes the step once across
+replicas. Older steps stay invalid. A dropped response may require waiting
+for a new code. A verified session can rotate without another code.
+Ordinary users, moderators and team managers without a global administrator
+role keep their existing login flow. Review permissions before delegating
+sensitive actions to these roles.
+
+Redis reserves capacity before account lookup and Argon2 verification.
+Each 60-second window starts on the first attempt. Five attempts per
+normalized account and thirty per socket IP are allowed, including successful
+attempts. Denials return `429` with `Retry-After` in seconds. A Redis failure
+or saturation of the four concurrent login hash slots per instance returns
+`503`. The limiter uses a single Redis instance. It ignores forwarding headers,
+so users behind a proxy can share the same IP budget. Rate limits can also
+delay a legitimate login during an attack.
+
+Keep warning-level events enabled (`RUST_LOG=info` in Compose).
+Watch for `login_account_burst` and `login_source_burst` at the first excess
+attempt per window. Redis keys and burst logs use keyed pseudonyms derived
+from the signing secret. Rotating that secret resets the budgets. Investigate
+`totp_invalid` and `totp_replay_or_stale` by user ID, and
+`login_limit_unavailable` as a service incident. A duplicate can be a retry.
+These signals alone do not prove theft or trigger suspension.
+
 ### Tokens are only accepted by the service they were addressed to
 
 Verification requires `iss` and `aud` rather than using
@@ -155,7 +189,7 @@ token minted by any peer service sharing the HMAC secret would be accepted here.
 - It pings Redis before binding a listener. Revocation is checked on every
   authenticated request, so a service that started without Redis would be one
   that silently accepts revoked tokens.
-- A Redis lookup failure surfaces as a `500`, never as "nothing is revoked".
+- Revocation lookup failures return `500`. Login limiter failures return `503`.
 - Migrations run before the listener binds, so the process either serves against
   the schema it expects or does not serve.
 - Internal error causes are logged and never returned in a response body.
@@ -176,8 +210,12 @@ Design notes and the trade-offs behind the structure are in
 ## Quick start
 
 ```bash
-cp .env.example .env    # optional; the compose file has working defaults
-docker compose up --build
+# On a fresh checkout, create the local keys once.
+if [ ! -e .env ]; then
+  (umask 077
+   printf 'AUTH_JWT_SECRET=%s\nAUTH_MFA_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env)
+fi
+docker compose up --build -d
 ```
 
 That brings up Postgres, Redis, the service and a small browser demo. Migrations
@@ -189,7 +227,35 @@ is not already registered.
 - Health: `http://localhost:3000/health`
 - Browser demo: `http://localhost:8080`
 
+### Enroll an administrator
+
+If you already have a `.env` file, set `AUTH_MFA_KEY` to the output of
+`openssl rand -hex 32` **before starting the backend**. Preserve the same
+key across restarts and replicas. Replacing it makes existing factors
+unreadable. Keep both secrets out of source control.
+
+After the API is healthy, run this once per active administrator in a
+private, unrecorded terminal.
+
+```bash
+docker compose exec backend secure_auth_service enroll-mfa
+```
+
+Enter the verified email (`admin@bank.example` for the local demo). Add the
+displayed key manually to the administrator's authenticator app using
+time-based mode. Keep the key private. Complete the first sign-in within ten
+minutes using the current code. An expired, unconfirmed setup can be replaced
+by rerunning the command. An active factor cannot be printed again or replaced
+by this command. Plan for device loss before enabling this demo.
+
 ### Upgrade existing deployments
+
+Set the new encryption key first. Stop old instances before deploying
+migration `0006_admin_mfa.sql`. Older binaries can still issue password-only
+sessions. On upgrade this API rejects existing administrator access and
+refresh tokens without MFA proof. Enroll existing administrators and repeat
+the procedure for newly promoted accounts. Update clients to send `totp`
+as a string. See the [login contract](docs/API.md#administrator-login).
 
 Migration `0005_scoped_access.sql` preserves platform roles. Existing
 administrators continue to manage invitations. Creating applications,
@@ -205,8 +271,9 @@ The Compose defaults are for local demonstrations only.
 
 1. Open the demo and keep the generated recipient email. Expand **Issue a code
    with the local demo administrator** and enter the local bootstrap password
-   configured in Compose. Select **Issue invitation**. The demo fills in the
-   code and signs out the administrator. You can also paste an existing code
+   configured in Compose and a fresh six-digit authenticator code. Select
+   **Issue invitation**. The demo fills in the code and signs out the
+   administrator. You can also paste an existing code
    for its corresponding email.
 2. Select **Run the whole flow**. The new account gets the `user` role. The
    next request repeats the invitation and should return `400 invalid_invitation`.
@@ -244,10 +311,10 @@ HTTP. The rejection paths are covered there — expired token, revoked token,
 insufficient permission, reused refresh token, wrong password, deactivated
 account, unknown permission name.
 
-The adapter and scoped authorization tests in `backend/tests/adapters_postgres_redis.rs`
-and `backend/tests/scoped_access.rs` need real services, and cover what in-memory doubles cannot vouch for: that the SQL is
-correct, that the conditional `UPDATE` really does make rotation single-use, and
-that Redis expiry behaves as assumed.
+The integration tests in `backend/tests/adapters_postgres_redis.rs`,
+`backend/tests/login_security.rs` and `backend/tests/scoped_access.rs`
+use real services to check rotation, single-use TOTP under concurrency,
+legacy session rejection, login budgets and delegated access.
 
 ```bash
 docker compose up -d db redis
@@ -273,8 +340,8 @@ Specifically:
 - **Signing is symmetric (HS256).** Every service holding the secret can mint
   tokens as well as verify them. An asymmetric scheme is what you would need
   before distributing verification past a trust boundary, and it is not built.
-- **There is no rate limiting.** Argon2id makes each sign-in guess expensive,
-  which is not the same as bounding how many can be attempted.
+- **Throttling covers login only.** Registration, refresh, password changes
+  and other routes still need budgets. The thresholds need load testing.
 - **There is no audit log.** Revocations, role changes and reuse detections are
   written to the structured log with the user id attached, but there is no
   queryable, tamper-evident record of who did what.
@@ -284,7 +351,9 @@ Specifically:
   bound.
 - **Email delivery and ownership verification are pending.** A code proves
   possession of an invitation. The issuer must verify the recipient separately.
-  Password reset and multi-factor authentication also remain pending.
+  Password reset, lost-device recovery, encryption key rotation, WebAuthn
+  and MFA for additional roles remain pending. TOTP is vulnerable to phishing.
+  The provisioning operator can see the seed and must be trusted.
 - **Nothing here has been load tested.** No throughput or latency figure is
   claimed anywhere in this repository, because none has been measured.
 - **The compose file ships development credentials in plaintext.** They are

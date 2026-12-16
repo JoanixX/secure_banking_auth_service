@@ -24,12 +24,14 @@ use secure_auth_service::core::error::{ServiceError, ServiceResult};
 use secure_auth_service::core::ports::{
     PermissionResolver, RefreshTokenRepository, RevocationStore, UserRepository,
 };
+use secure_auth_service::core::services::access_service::AccessService;
 use secure_auth_service::core::services::admin_service::AdminService;
 use secure_auth_service::core::services::auth_service::AuthService;
 use secure_auth_service::domain::invitation::Invitation;
 use secure_auth_service::domain::permission::Permission;
 use secure_auth_service::domain::session::{RefreshTokenRecord, RevocationReason};
 use secure_auth_service::domain::user::{User, UserRole};
+use secure_auth_service::infra::repo::access_repo::PgAccessRepository;
 use secure_auth_service::infra::security::token::TokenService;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -65,10 +67,9 @@ impl UserRepository for InMemoryUserRepository {
     async fn issue_invitation(&self, invitation: &Invitation) -> ServiceResult<()> {
         let mut pending = self.pending.lock().unwrap();
         let users = self.users.lock().unwrap();
-        if !users
-            .get(&invitation.issued_by)
-            .is_some_and(|u| u.is_active && u.role == UserRole::Admin)
-        {
+        if !users.get(&invitation.issued_by).is_some_and(|u| {
+            u.is_active && matches!(u.role, UserRole::Admin | UserRole::SuperAdmin)
+        }) {
             return Err(ServiceError::PermissionDenied(Permission::UsersWrite));
         }
         if users.values().any(|u| u.email == invitation.email) {
@@ -80,13 +81,9 @@ impl UserRepository for InMemoryUserRepository {
 
     async fn revoke_invitation(&self, id: Uuid, actor: Uuid) -> ServiceResult<()> {
         let mut pending = self.pending.lock().unwrap();
-        if !self
-            .users
-            .lock()
-            .unwrap()
-            .get(&actor)
-            .is_some_and(|u| u.is_active && u.role == UserRole::Admin)
-        {
+        if !self.users.lock().unwrap().get(&actor).is_some_and(|u| {
+            u.is_active && matches!(u.role, UserRole::Admin | UserRole::SuperAdmin)
+        }) {
             return Err(ServiceError::PermissionDenied(Permission::UsersWrite));
         }
         let email = pending
@@ -116,10 +113,9 @@ impl UserRepository for InMemoryUserRepository {
             .get(&user.email)
             .filter(|inv| inv.token_hash == token_hash && inv.expires_at > Utc::now())
             .ok_or(ServiceError::InvalidInvitation)?;
-        if !users
-            .get(&inv.issued_by)
-            .is_some_and(|u| u.is_active && u.role == UserRole::Admin)
-        {
+        if !users.get(&inv.issued_by).is_some_and(|u| {
+            u.is_active && matches!(u.role, UserRole::Admin | UserRole::SuperAdmin)
+        }) {
             return Err(ServiceError::InvalidInvitation);
         }
         if users.values().any(|stored| stored.email == user.email) {
@@ -150,17 +146,33 @@ impl UserRepository for InMemoryUserRepository {
             .collect())
     }
 
-    async fn update_role(&self, id: Uuid, role: UserRole) -> ServiceResult<User> {
+    async fn update_role(
+        &self,
+        id: Uuid,
+        expected: UserRole,
+        role: UserRole,
+    ) -> ServiceResult<User> {
         let mut users = self.users.lock().unwrap();
         let user = users.get_mut(&id).ok_or(ServiceError::UserNotFound(id))?;
+        if user.role != expected {
+            return Err(ServiceError::UserNotFound(id));
+        }
         user.role = role;
         user.updated_at = Utc::now();
         Ok(user.clone())
     }
 
-    async fn update_active(&self, id: Uuid, is_active: bool) -> ServiceResult<User> {
+    async fn update_active(
+        &self,
+        id: Uuid,
+        expected: UserRole,
+        is_active: bool,
+    ) -> ServiceResult<User> {
         let mut users = self.users.lock().unwrap();
         let user = users.get_mut(&id).ok_or(ServiceError::UserNotFound(id))?;
+        if user.role != expected {
+            return Err(ServiceError::UserNotFound(id));
+        }
         user.is_active = is_active;
         user.updated_at = Utc::now();
         Ok(user.clone())
@@ -332,7 +344,7 @@ impl Default for SeededPermissionResolver {
     }
 }
 
-/// Read the role grants straight out of `migrations/0003_role_permissions.sql`.
+/// Read the role grants from the migrations that seed them.
 ///
 /// Hand-copying the seed into the tests would let a migration change pass
 /// unnoticed; reading the file means a permission added or removed in SQL shows
@@ -340,7 +352,10 @@ impl Default for SeededPermissionResolver {
 pub fn seed_grants() -> HashMap<UserRole, HashSet<Permission>> {
     use std::str::FromStr;
 
-    let sql = include_str!("../../migrations/0003_role_permissions.sql");
+    let sql = concat!(
+        include_str!("../../migrations/0003_role_permissions.sql"),
+        include_str!("../../migrations/0005_scoped_access.sql")
+    );
     let mut grants: HashMap<UserRole, HashSet<Permission>> = HashMap::new();
 
     for line in sql.lines() {
@@ -462,7 +477,11 @@ impl TestApp {
             auth.clone(),
         ));
 
+        // Scoped endpoints are exercised against live storage in the adapter suite.
+        // The other routes never acquire a connection from this lazy pool.
+        let pool = sqlx::PgPool::connect_lazy(&config.database_url).unwrap();
         let state = AppState {
+            access: Arc::new(AccessService::new(Arc::new(PgAccessRepository::new(pool)))),
             auth,
             admin,
             tokens,
@@ -501,31 +520,7 @@ impl TestApp {
         body: Option<Value>,
         bearer: Option<&str>,
     ) -> (StatusCode, Value) {
-        let mut builder = Request::builder().method(method).uri(path);
-
-        if let Some(token) = bearer {
-            builder = builder.header("authorization", format!("Bearer {token}"));
-        }
-
-        let request = match body {
-            Some(payload) => builder
-                .header("content-type", "application/json")
-                .body(Body::from(payload.to_string()))
-                .unwrap(),
-            None => builder.body(Body::empty()).unwrap(),
-        };
-
-        let response = self.router.clone().oneshot(request).await.unwrap();
-        let status = response.status();
-        let bytes = response.into_body().collect().await.unwrap().to_bytes();
-
-        let value = if bytes.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null)
-        };
-
-        (status, value)
+        request(&self.router, method, path, body, bearer).await
     }
 
     pub async fn register(&self, email: &str, password: &str) -> Value {
@@ -609,7 +604,10 @@ impl TestApp {
 
         if role != UserRole::User {
             let id: Uuid = user["id"].as_str().unwrap().parse().unwrap();
-            self.users.update_role(id, role).await.unwrap();
+            self.users
+                .update_role(id, UserRole::User, role)
+                .await
+                .unwrap();
         }
 
         self.login(email, password).await
@@ -650,4 +648,38 @@ pub fn refresh_token(body: &Value) -> String {
 
 pub fn error_code(body: &Value) -> &str {
     body["error"].as_str().unwrap_or("<no error code>")
+}
+
+pub async fn request(
+    router: &Router,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+    bearer: Option<&str>,
+) -> (StatusCode, Value) {
+    let mut builder = Request::builder().method(method).uri(path);
+
+    if let Some(token) = bearer {
+        builder = builder.header("authorization", format!("Bearer {token}"));
+    }
+
+    let request = match body {
+        Some(payload) => builder
+            .header("content-type", "application/json")
+            .body(Body::from(payload.to_string()))
+            .unwrap(),
+        None => builder.body(Body::empty()).unwrap(),
+    };
+
+    let response = router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+
+    let value = if bytes.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&bytes).unwrap_or(Value::Null)
+    };
+
+    (status, value)
 }

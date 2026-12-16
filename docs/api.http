@@ -1,4 +1,4 @@
-# Executable walkthrough of the whole flow: register, sign in, reach a
+# Executable walkthrough of the whole flow: invite, register, sign in, reach a
 # protected resource, rotate, revoke, and confirm the revocation holds.
 #
 # Run the requests in order with the REST Client extension for VS Code, or with
@@ -17,22 +17,55 @@
 ### 0. The service is up.
 GET {{host}}/health
 
-### 1. Register. Self-registration always lands in the `user` role.
+### 0a. Sign in as the local administrator.
+# @name issuerLogin
+POST {{host}}/api/v1/auth/login
+Content-Type: application/json
+
+{
+  "email": "{{admin_email}}",
+  "password": "{{admin_password}}"
+}
+
+### 0b. Invite a fresh address. Change @email before repeating the walkthrough.
+# @name invitation
+POST {{host}}/api/v1/admin/invitations
+Authorization: Bearer {{issuerLogin.response.body.access_token}}
+Content-Type: application/json
+
+{
+  "email": "{{email}}"
+}
+
+@invitation_token = {{invitation.response.body.invitation_token}}
+
+### 0c. Close the issuer session. The invitation remains valid.
+POST {{host}}/api/v1/auth/logout
+Authorization: Bearer {{issuerLogin.response.body.access_token}}
+Content-Type: application/json
+
+{
+  "refresh_token": "{{issuerLogin.response.body.refresh_token}}"
+}
+
+### 1. Redeem the invitation for an ordinary user account.
 # Expect 201 and a user object with no password hash in it.
 POST {{host}}/api/v1/auth/register
 Content-Type: application/json
 
 {
+  "invitation_token": "{{invitation_token}}",
   "email": "{{email}}",
   "password": "{{password}}"
 }
 
-### 1b. Registering the same address again is refused.
-# Expect 409 email_already_registered.
+### 1b. A consumed invitation cannot create another account.
+# Expect 400 invalid_invitation.
 POST {{host}}/api/v1/auth/register
 Content-Type: application/json
 
 {
+  "invitation_token": "{{invitation_token}}",
   "email": "{{email}}",
   "password": "{{password}}"
 }
@@ -44,6 +77,7 @@ POST {{host}}/api/v1/auth/register
 Content-Type: application/json
 
 {
+  "invitation_token": "{{invitation_token}}",
   "email": "short-password@bank.example",
   "password": "short"
 }

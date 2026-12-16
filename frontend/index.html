@@ -10,9 +10,8 @@
     <header>
       <h1>Secure Banking Auth Service</h1>
       <p class="lede">
-        A live walkthrough of the token lifecycle against the running API. Each
-        step shows the request it sends and the raw response it gets back,
-        including the ones that are supposed to fail.
+        Follow an invitation through registration, sign-in, refresh and
+        revocation. The transcript hides passwords and token values.
       </p>
     </header>
 
@@ -30,16 +29,38 @@
           </label>
           <label>
             Password
-            <input id="password" type="text" value="correct-horse-battery" />
+            <input id="password" type="password" autocomplete="new-password" value="correct-horse-battery" />
           </label>
         </div>
+        <h3>Invitation</h3>
+        <label>
+          One-time code for the email above
+          <input id="invitation" type="password" autocomplete="off" maxlength="64" />
+        </label>
+        <details>
+          <summary>Issue a code with the local demo administrator</summary>
+          <div class="field-row">
+            <label>
+              Administrator email
+              <input id="admin-email" type="email" value="admin@bank.example" />
+            </label>
+            <label>
+              Administrator password
+              <input id="admin-password" type="password" autocomplete="off" />
+            </label>
+          </div>
+          <div class="actions">
+            <button id="issue" type="button">Issue invitation</button>
+          </div>
+        </details>
+        <p id="notice" class="hint" role="status"></p>
         <div class="actions">
           <button id="run-all" class="primary" type="button">Run the whole flow</button>
           <button id="reset" type="button">Reset</button>
         </div>
         <p class="hint">
-          The email is randomized on load so the flow can be run repeatedly
-          without colliding with an account from a previous run.
+          Reset generates a new address. Each run needs a fresh invitation.
+          Issuing a replacement invalidates the previous code.
         </p>
       </section>
 

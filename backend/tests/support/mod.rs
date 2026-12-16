@@ -26,6 +26,7 @@ use secure_auth_service::core::ports::{
 };
 use secure_auth_service::core::services::admin_service::AdminService;
 use secure_auth_service::core::services::auth_service::AuthService;
+use secure_auth_service::domain::invitation::Invitation;
 use secure_auth_service::domain::permission::Permission;
 use secure_auth_service::domain::session::{RefreshTokenRecord, RevocationReason};
 use secure_auth_service::domain::user::{User, UserRole};
@@ -47,6 +48,7 @@ pub const DEFAULT_PASSWORD: &str = "correct-horse-battery";
 #[derive(Default)]
 pub struct InMemoryUserRepository {
     users: Mutex<HashMap<Uuid, User>>,
+    pending: Mutex<HashMap<String, Invitation>>,
 }
 
 #[async_trait]
@@ -57,6 +59,74 @@ impl UserRepository for InMemoryUserRepository {
             return Err(ServiceError::EmailAlreadyRegistered);
         }
         users.insert(user.id, user.clone());
+        Ok(user.clone())
+    }
+
+    async fn issue_invitation(&self, invitation: &Invitation) -> ServiceResult<()> {
+        let mut pending = self.pending.lock().unwrap();
+        let users = self.users.lock().unwrap();
+        if !users
+            .get(&invitation.issued_by)
+            .is_some_and(|u| u.is_active && u.role == UserRole::Admin)
+        {
+            return Err(ServiceError::PermissionDenied(Permission::UsersWrite));
+        }
+        if users.values().any(|u| u.email == invitation.email) {
+            return Err(ServiceError::EmailAlreadyRegistered);
+        }
+        pending.insert(invitation.email.clone(), invitation.clone());
+        Ok(())
+    }
+
+    async fn revoke_invitation(&self, id: Uuid, actor: Uuid) -> ServiceResult<()> {
+        let mut pending = self.pending.lock().unwrap();
+        if !self
+            .users
+            .lock()
+            .unwrap()
+            .get(&actor)
+            .is_some_and(|u| u.is_active && u.role == UserRole::Admin)
+        {
+            return Err(ServiceError::PermissionDenied(Permission::UsersWrite));
+        }
+        let email = pending
+            .values()
+            .find(|inv| inv.id == id)
+            .ok_or(ServiceError::InvalidInvitation)?
+            .email
+            .clone();
+        pending.remove(&email);
+        Ok(())
+    }
+
+    async fn check_invitation(&self, email: &str, token_hash: &str) -> ServiceResult<()> {
+        self.pending
+            .lock()
+            .unwrap()
+            .get(email)
+            .filter(|inv| inv.token_hash == token_hash && inv.expires_at > Utc::now())
+            .map(|_| ())
+            .ok_or(ServiceError::InvalidInvitation)
+    }
+
+    async fn create_invited(&self, user: &User, token_hash: &str) -> ServiceResult<User> {
+        let mut pending = self.pending.lock().unwrap();
+        let mut users = self.users.lock().unwrap();
+        let inv = pending
+            .get(&user.email)
+            .filter(|inv| inv.token_hash == token_hash && inv.expires_at > Utc::now())
+            .ok_or(ServiceError::InvalidInvitation)?;
+        if !users
+            .get(&inv.issued_by)
+            .is_some_and(|u| u.is_active && u.role == UserRole::Admin)
+        {
+            return Err(ServiceError::InvalidInvitation);
+        }
+        if users.values().any(|stored| stored.email == user.email) {
+            return Err(ServiceError::EmailAlreadyRegistered);
+        }
+        users.insert(user.id, user.clone());
+        pending.remove(&user.email);
         Ok(user.clone())
     }
 
@@ -459,11 +529,27 @@ impl TestApp {
     }
 
     pub async fn register(&self, email: &str, password: &str) -> Value {
+        let issuer_email = "fixture-issuer@bank.example";
+        let actor = match self.users_id_for(issuer_email).await {
+            Some(id) => id,
+            None => {
+                self.users
+                    .create(&User::new(
+                        issuer_email.into(),
+                        String::new(),
+                        UserRole::Admin,
+                    ))
+                    .await
+                    .unwrap()
+                    .id
+            }
+        };
+        let invitation = self.state.auth.invite(actor, email).await.unwrap();
         let (status, body) = self
             .request(
                 "POST",
                 "/api/v1/auth/register",
-                Some(json!({ "email": email, "password": password })),
+                Some(json!({ "email": email, "password": password, "invitation_token": invitation.invitation_token })),
                 None,
             )
             .await;

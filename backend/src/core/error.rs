@@ -9,6 +9,9 @@ pub enum ServiceError {
     #[error("email already registered")]
     EmailAlreadyRegistered,
 
+    #[error("invitation is invalid or no longer available")]
+    InvalidInvitation,
+
     #[error("invalid credentials")]
     InvalidCredentials,
 

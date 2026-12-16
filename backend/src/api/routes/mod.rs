@@ -48,6 +48,14 @@ fn authenticated_routes(state: &AppState) -> Router<AppState> {
 
     let administration = Router::new()
         .route(
+            "/admin/invitations",
+            post(auth::invite).route_layer(guard!(state, Permission::UsersWrite)),
+        )
+        .route(
+            "/admin/invitations/:id/revoke",
+            post(auth::revoke_invitation).route_layer(guard!(state, Permission::UsersWrite)),
+        )
+        .route(
             "/admin/users",
             get(admin::list_users).route_layer(guard!(state, Permission::UsersRead)),
         )

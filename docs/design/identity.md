@@ -2,12 +2,18 @@
 
 ## Baseline
 
-The Rust/Axum demo exposes public registration and password login. It issues
+The Rust/Axum demo requires an invitation for registration and supports password login. It issues
 HS256 access tokens for one configured audience, rotates opaque refresh tokens
 in PostgreSQL and checks endpoint permissions against globally assigned roles.
 Redis stores access-token deny entries, token versions and cached permissions.
 The default access-token lifetime is 15 minutes. The service has no OAuth
-authorization endpoint, client registry, invitation flow or application grants.
+authorization endpoint, client registry or application grants.
+
+Active administrators with `users:write` issue address-bound invitations for
+ordinary accounts. The API returns the code once for manual delivery. PostgreSQL
+stores the digest, checks current issuer authority, and consumes the invitation
+in the account creation transaction. The remaining design extends this to
+verified delivery, scoped membership and delegated administration.
 
 The target keeps Rust, PostgreSQL, Redis, Docker, JWT access tokens and Argon2id.
 PostgreSQL owns identity, client and authorization state. Redis accelerates

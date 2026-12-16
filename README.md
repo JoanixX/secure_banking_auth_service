@@ -11,8 +11,8 @@ that has already been granted.
 ## Security model
 
 The runnable baseline is a Rust/Axum portfolio demo with PostgreSQL, Redis and
-Docker. Its public registration and bearer-token flow remain available to the
-local demo. The [identity design](docs/design/identity.md) specifies the target
+Docker. New accounts require an administrator invitation. Existing accounts
+continue to sign in with their current credentials. The [identity design](docs/design/identity.md) specifies the target
 invitation and multi-client flows. The [incident design](docs/design/incidents.md)
 defines escalation, revocation and recovery. The [file map](docs/design/scaffolding.md)
 explains existing and proposed responsibilities and their verification order.
@@ -28,7 +28,7 @@ verification succeeds.
 
 | Threat or requirement | Current behavior | Pending design work |
 | --- | --- | --- |
-| Password guessing and enrollment abuse | Argon2id and generic sign-in errors. Public self-registration. | Bound concurrent hashing, add layered rate limiting, and replace public signup with invitations and administrator MFA. |
+| Password guessing and enrollment abuse | Argon2id, generic sign-in errors and one-time invitations. | Bound concurrent hashing, add layered rate limiting, verify addresses and require administrator MFA. |
 | Refresh theft or replay | Hashed single-use refresh tokens, atomic rotation and family revocation. A concurrent duplicate can terminate the family. | Serialize refresh on the client, require reauthentication on ambiguous replay, and evaluate sender binding before permitting retry recovery. |
 | Access theft and stale decisions | HS256 JWTs, 15-minute default expiry and Redis revocation checks. Missing Redis keys imply no deny entry and a version of zero. | Durable versions and fail-closed enforcement with a measured containment target under 10 seconds after a decision. |
 | Cross-application or delegated privilege | Single configured audience and global role-based permissions. | Asymmetric signing, client policies, OAuth authorization code with PKCE, application scopes and resource-level delegation. |
@@ -159,7 +159,7 @@ token minted by any peer service sharing the HMAC secret would be accepted here.
 Full endpoint reference, request and response shapes, permissions and status
 codes: **[docs/API.md](docs/API.md)**.
 
-An executable walkthrough of the entire flow — register, sign in, reach a
+An executable walkthrough of the entire flow — invite, register, sign in, reach a
 protected resource, rotate, reuse a spent token, revoke, and confirm the
 revocation holds — is in **[docs/api.http](docs/api.http)**, runnable with the
 VS Code REST Client or the JetBrains HTTP client.
@@ -183,8 +183,30 @@ is not already registered.
 - Health: `http://localhost:3000/health`
 - Browser demo: `http://localhost:8080`
 
-The demo page walks the same sequence as `docs/api.http` and shows the raw
-request and response for each step, including the rejections.
+### Try invitation-only registration
+
+1. Open the demo and keep the generated recipient email. Expand **Issue a code
+   with the local demo administrator** and enter the local bootstrap password
+   configured in Compose. Select **Issue invitation**. The demo fills in the
+   code and signs out the administrator. You can also paste an existing code
+   for its corresponding email.
+2. Select **Run the whole flow**. The new account gets the `user` role. The
+   next request repeats the invitation and should return `400 invalid_invitation`.
+   Sign-in, refresh rotation and revocation follow. The transcript redacts
+   credentials. Select **Reset** before trying another address.
+
+**Client migration.** Migration `0004_invitations.sql` runs on startup. Existing
+accounts need no data migration. Ensure at least one active administrator has
+`users:write` before switching clients. Fresh installations outside Compose
+need both bootstrap variables for initial access. The bootstrap operation
+leaves any existing account at that address untouched.
+
+Registration clients now need the `invitation_token` field. An administrator
+obtains it once from `POST /api/v1/admin/invitations` and delivers it privately.
+The 24-hour code is bound to the normalized address. Reissuing it invalidates
+the previous code. Use the [invitation API](docs/API.md#invitation) to revoke
+an unused invitation. PostgreSQL stores a digest and checks issuer authority
+again when the recipient signs up.
 
 Configuration is read from `AUTH_`-prefixed environment variables; every
 variable, its default and what it does is listed in
@@ -242,8 +264,9 @@ Specifically:
   shared Redis keys and deletes the role key on edits. A concurrent stale read
   can repopulate the key, so invalidation alone does not establish a propagation
   bound.
-- **There is no email verification, password reset, or multi-factor
-  authentication.** An address is taken at face value at registration.
+- **Email delivery and ownership verification are pending.** A code proves
+  possession of an invitation. The issuer must verify the recipient separately.
+  Password reset and multi-factor authentication also remain pending.
 - **Nothing here has been load tested.** No throughput or latency figure is
   claimed anywhere in this repository, because none has been measured.
 - **The compose file ships development credentials in plaintext.** They are

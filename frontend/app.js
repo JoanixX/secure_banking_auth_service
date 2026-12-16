@@ -16,6 +16,11 @@ const elements = {
   apiBase: document.getElementById("api-base"),
   email: document.getElementById("email"),
   password: document.getElementById("password"),
+  invitation: document.getElementById("invitation"),
+  adminEmail: document.getElementById("admin-email"),
+  adminPassword: document.getElementById("admin-password"),
+  issue: document.getElementById("issue"),
+  notice: document.getElementById("notice"),
   runAll: document.getElementById("run-all"),
   reset: document.getElementById("reset"),
   steps: document.getElementById("steps"),
@@ -34,9 +39,10 @@ const steps = [
   {
     title: "Register a new account",
     expectation: "201",
-    note: "Self-registration always lands in the user role; nothing in the request can ask for another.",
+    note: "An invitation creates a user account bound to the invited address.",
     run: async () => {
       const result = await send("POST", "/api/v1/auth/register", {
+        invitation_token: elements.invitation.value,
         email: elements.email.value,
         password: elements.password.value,
       });
@@ -47,10 +53,11 @@ const steps = [
     },
   },
   {
-    title: "Register the same address again",
-    expectation: "409 email_already_registered",
+    title: "Reuse the invitation",
+    expectation: "400 invalid_invitation",
     run: () =>
       send("POST", "/api/v1/auth/register", {
+        invitation_token: elements.invitation.value,
         email: elements.email.value,
         password: elements.password.value,
       }),
@@ -319,15 +326,67 @@ function block(label, payload) {
   caption.textContent = label;
 
   const pre = document.createElement("pre");
+  const redact = (key, value) =>
+    key === "password" || key.endsWith("_token") ? "[redacted]" : value;
   pre.textContent =
-    typeof payload === "string" ? payload : JSON.stringify(payload, null, 2);
+    typeof payload === "string" ? payload : JSON.stringify(payload, redact, 2);
 
   wrapper.append(caption, pre);
   return wrapper;
 }
 
+function setBusy(busy) {
+  for (const input of document.querySelectorAll("input, button")) {
+    input.disabled = busy;
+  }
+}
+
+async function issueInvitation() {
+  const base = elements.apiBase.value.replace(/\/$/, "");
+  if (!/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(base)) {
+    elements.notice.textContent = "Use a local API for demo administrator sign-in.";
+    return;
+  }
+  setBusy(true);
+  elements.notice.textContent = "Requesting invitation…";
+  const login = await send("POST", "/api/v1/auth/login", {
+    email: elements.adminEmail.value,
+    password: elements.adminPassword.value,
+  });
+  elements.adminPassword.value = "";
+  const admin = login.body;
+  if (!admin?.access_token) {
+    elements.notice.textContent = "Administrator sign-in failed. " + describe(login);
+    setBusy(false);
+    return;
+  }
+
+  try {
+    const result = await send("POST", "/api/v1/admin/invitations",
+      { email: elements.email.value }, admin.access_token);
+    if (result.status === 201) {
+      elements.invitation.value = result.body.invitation_token;
+      elements.notice.textContent = "Invitation ready. Run the flow within 24 hours.";
+    } else {
+      elements.notice.textContent = "Invitation failed. " + describe(result);
+    }
+  } finally {
+    const logout = await send("POST", "/api/v1/auth/logout",
+      { refresh_token: admin.refresh_token }, admin.access_token);
+    if (logout.status !== 204) {
+      elements.notice.textContent += " Administrator sign-out could not be confirmed.";
+    }
+    setBusy(false);
+  }
+}
+
 async function runAll() {
-  elements.runAll.disabled = true;
+  if (!elements.invitation.value) {
+    elements.notice.textContent = "Enter an invitation or issue one with the local administrator.";
+    return;
+  }
+  setBusy(true);
+  elements.notice.textContent = "";
   elements.log.innerHTML = "";
 
   for (const [index, step] of steps.entries()) {
@@ -335,9 +394,14 @@ async function runAll() {
     markStep(index, result, step.expectation);
     logEntry(step, result);
     renderState();
+    if (verdict(result, step.expectation).kind === "unexpected") {
+      elements.notice.textContent = "Stopped at “" + step.title + "”. Check the transcript.";
+      break;
+    }
   }
 
-  elements.runAll.disabled = false;
+  elements.invitation.value = "";
+  setBusy(false);
 }
 
 function reset() {
@@ -345,6 +409,9 @@ function reset() {
   session.refreshToken = null;
   session.spentRefreshToken = null;
   session.userId = null;
+  elements.invitation.value = "";
+  elements.adminPassword.value = "";
+  elements.notice.textContent = "";
 
   elements.email.value = `casey-${Math.random().toString(36).slice(2, 8)}@bank.example`;
   elements.log.innerHTML = '<p class="empty">Nothing sent yet.</p>';
@@ -353,6 +420,7 @@ function reset() {
   renderState();
 }
 
+elements.issue.addEventListener("click", issueInvitation);
 elements.runAll.addEventListener("click", runAll);
 elements.reset.addEventListener("click", reset);
 

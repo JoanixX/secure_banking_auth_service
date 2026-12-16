@@ -19,7 +19,9 @@ tokens to expire.
 | Method | Path | Auth | Permission | Request body | Success | Failure |
 |---|---|---|---|---|---|---|
 | GET | `/health` | none | — | — | `200` `{"status":"ok"}` | — |
-| POST | `/api/v1/auth/register` | none | — | `{"email","password"}` | `201` [User](#user) | `409` `email_already_registered`, `422` `validation_failed` |
+| POST | `/api/v1/admin/invitations` | admin bearer | `users:write` | `{"email"}` | `201` [Invitation](#invitation) | `403` `permission_denied`, `409` `email_already_registered`, `422` `validation_failed` |
+| POST | `/api/v1/admin/invitations/{id}/revoke` | admin bearer | `users:write` | — | `204` no body | `400` `invalid_invitation`, `403` `permission_denied` |
+| POST | `/api/v1/auth/register` | invitation | — | `{"email","password","invitation_token"}` | `201` [User](#user) | `400` `invalid_invitation` or `bad_request`, `422` `validation_failed` |
 | POST | `/api/v1/auth/login` | none | — | `{"email","password"}` | `200` [Tokens](#tokens) | `401` `invalid_credentials`, `403` `account_deactivated`, `422` `validation_failed` |
 | POST | `/api/v1/auth/refresh` | none | — | `{"refresh_token"}` | `200` [Tokens](#tokens) | `401` `invalid_refresh_token`, `401` `refresh_token_reuse_detected`, `403` `account_deactivated` |
 | POST | `/api/v1/auth/logout` | bearer | — | `{"refresh_token"?}` | `204` no body | `401` `unauthenticated`, `401` `token_revoked` |
@@ -57,6 +59,25 @@ expected shape, or `500` `internal_error`.
 | `permissions[]` | Each entry must be one of the seven permission names below. An unrecognized name is rejected rather than dropped. |
 
 ## Response shapes
+
+### Invitation
+
+Issuance returns `Cache-Control: no-store` with a UUID `id`, an RFC 3339
+`expires_at` and a single-use `invitation_token` (64 lowercase hex characters).
+The issuer transfers the code privately. This version has no email provider.
+Never put the code in a query string or log it.
+
+An active administrator with `users:write` can issue a replacement for the
+same normalized address. This rotates both the code and ID. To cancel a
+pending invitation, POST to the revoke endpoint with its ID. Other active
+administrators with the same permission may also cancel it.
+
+Registration requires the invited email, password and code. Missing fields and
+extra fields such as `role` produce `400 bad_request`. A code with the wrong
+length produces `422 validation_failed`. The same generic error covers unknown,
+expired, replaced, revoked, spent or address-mismatched codes and issuers who
+have lost authority. Successful registration consumes the code and creates a
+`user` in one transaction. Sign in separately to open a session.
 
 ### User
 
@@ -146,7 +167,7 @@ Grants live in the `role_permissions` table and are editable at runtime through
 |---|---|
 | `profile:read` | `GET /api/v1/me` |
 | `users:read` | `GET /api/v1/admin/users`, `GET /api/v1/admin/users/{id}` |
-| `users:write` | `PATCH /api/v1/admin/users/{id}/role`, `PATCH /api/v1/admin/users/{id}/status` |
+| `users:write` | Issue and revoke invitations (admin only), `PATCH /api/v1/admin/users/{id}/role`, `PATCH /api/v1/admin/users/{id}/status` |
 | `sessions:read` | `GET /api/v1/admin/users/{id}/sessions` |
 | `sessions:revoke` | `POST /api/v1/admin/users/{id}/revoke-sessions` |
 | `roles:read` | `GET /api/v1/admin/roles` |
@@ -176,6 +197,7 @@ Every failure uses one shape. `error` is a stable code a client may branch on;
 | `account_deactivated` | 403 | The account exists and the password is right, but it is disabled. |
 | `permission_denied` | 403 | The caller is identified but their role lacks the permission the route requires. |
 | `user_not_found` | 404 | No user with that id. |
+| `invalid_invitation` | 400 | The invitation is invalid or unavailable. |
 | `email_already_registered` | 409 | The address is taken. |
 | `validation_failed` | 422 | A field broke a stated rule. |
 | `internal_error` | 500 | Something failed server-side. The cause is logged, never returned. |

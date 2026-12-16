@@ -43,15 +43,21 @@ async fn addresses_differing_only_in_case_are_the_same_account() {
     app.register("Casey@Bank.Example", "correct-horse-battery")
         .await;
 
+    let admin = app
+        .signed_in_as(
+            "issuer@bank.example",
+            "issuer-password",
+            secure_auth_service::domain::user::UserRole::Admin,
+        )
+        .await;
     let (status, body) = app
         .request(
             "POST",
-            "/api/v1/auth/register",
-            Some(json!({ "email": "casey@bank.example", "password": "another-password" })),
-            None,
+            "/api/v1/admin/invitations",
+            Some(json!({"email": "casey@bank.example"})),
+            Some(&access_token(&admin)),
         )
         .await;
-
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(error_code(&body), "email_already_registered");
 
@@ -116,7 +122,7 @@ async fn registration_enforces_its_declared_validation_rules() {
         .request(
             "POST",
             "/api/v1/auth/register",
-            Some(json!({ "email": "not-an-address", "password": "long-enough-password" })),
+            Some(json!({ "invitation_token": "a".repeat(64), "email": "not-an-address", "password": "long-enough-password" })),
             None,
         )
         .await;
@@ -128,7 +134,7 @@ async fn registration_enforces_its_declared_validation_rules() {
         .request(
             "POST",
             "/api/v1/auth/register",
-            Some(json!({ "email": "casey@bank.example", "password": "short" })),
+            Some(json!({ "invitation_token": "a".repeat(64), "email": "casey@bank.example", "password": "short" })),
             None,
         )
         .await;

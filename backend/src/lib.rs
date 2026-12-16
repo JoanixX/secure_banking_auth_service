@@ -91,15 +91,9 @@ pub async fn bootstrap_admin(state: &AppState, config: &Config) -> Result<()> {
         return Ok(());
     };
 
-    match state.auth.register(email, password).await {
+    match state.auth.bootstrap_admin(email, password).await {
         Ok(user) => {
-            // `register` always produces the least-privileged role, so the
-            // promotion is a separate step.
-            let promoted = state
-                .admin
-                .set_role(uuid::Uuid::nil(), user.id, domain::user::UserRole::Admin)
-                .await?;
-            info!(user_id = %promoted.id, "bootstrap administrator created");
+            info!(user_id = %user.id, "bootstrap administrator created");
         }
         Err(core::error::ServiceError::EmailAlreadyRegistered) => {
             info!("bootstrap administrator already exists; leaving it untouched");

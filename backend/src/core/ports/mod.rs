@@ -9,6 +9,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::core::error::ServiceResult;
+use crate::domain::invitation::Invitation;
 use crate::domain::permission::Permission;
 use crate::domain::session::{RefreshTokenRecord, RevocationReason};
 use crate::domain::user::{User, UserRole};
@@ -16,6 +17,12 @@ use crate::domain::user::{User, UserRole};
 #[async_trait]
 pub trait UserRepository: Send + Sync {
     async fn create(&self, user: &User) -> ServiceResult<User>;
+    async fn issue_invitation(&self, invitation: &Invitation) -> ServiceResult<()>;
+    async fn revoke_invitation(&self, id: Uuid, actor: Uuid) -> ServiceResult<()>;
+    /// Cheap preflight before hashing. The final transaction repeats all checks.
+    async fn check_invitation(&self, email: &str, token_hash: &str) -> ServiceResult<()>;
+    /// Consume the invitation and create the account as one atomic write.
+    async fn create_invited(&self, user: &User, token_hash: &str) -> ServiceResult<User>;
     async fn find_by_email(&self, email: &str) -> ServiceResult<Option<User>>;
     async fn find_by_id(&self, id: Uuid) -> ServiceResult<Option<User>>;
     async fn list(&self, limit: i64, offset: i64) -> ServiceResult<Vec<User>>;

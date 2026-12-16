@@ -45,6 +45,11 @@ impl IntoResponse for ApiError {
                     "email_already_registered",
                     error.to_string(),
                 ),
+                ServiceError::InvalidInvitation => (
+                    StatusCode::BAD_REQUEST,
+                    "invalid_invitation",
+                    error.to_string(),
+                ),
                 ServiceError::InvalidCredentials => (
                     StatusCode::UNAUTHORIZED,
                     "invalid_credentials",

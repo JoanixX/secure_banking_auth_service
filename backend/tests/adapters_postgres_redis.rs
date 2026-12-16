@@ -146,10 +146,24 @@ async fn user_updates_are_persisted_and_a_missing_user_is_reported() {
     let user = User::new(unique_email("updates"), "hash".into(), UserRole::User);
     users.create(&user).await.unwrap();
 
-    let promoted = users.update_role(user.id, UserRole::Admin).await.unwrap();
+    let promoted = users
+        .update_role(user.id, UserRole::User, UserRole::Admin)
+        .await
+        .unwrap();
     assert_eq!(promoted.role, UserRole::Admin);
 
-    let disabled = users.update_active(user.id, false).await.unwrap();
+    // A stale authorization decision about a regular user cannot disable
+    // the account after another request has promoted it.
+    assert!(users
+        .update_active(user.id, UserRole::User, false)
+        .await
+        .is_err());
+    assert!(users.find_by_id(user.id).await.unwrap().unwrap().is_active);
+
+    let disabled = users
+        .update_active(user.id, UserRole::Admin, false)
+        .await
+        .unwrap();
     assert!(!disabled.is_active);
 
     users
@@ -163,7 +177,9 @@ async fn user_updates_are_persisted_and_a_missing_user_is_reported() {
     let missing = Uuid::new_v4();
     assert!(users.find_by_id(missing).await.unwrap().is_none());
     assert!(matches!(
-        users.update_role(missing, UserRole::User).await,
+        users
+            .update_role(missing, UserRole::User, UserRole::User)
+            .await,
         Err(ServiceError::UserNotFound(_))
     ));
 }
@@ -507,7 +523,7 @@ async fn invitations_require_a_live_issuer_and_an_unexpired_current_digest() {
     invitation.id = Uuid::new_v4();
     invitation.token_hash = Uuid::new_v4().to_string();
     repo.issue_invitation(&invitation).await.unwrap();
-    repo.update_role(actor.id, UserRole::Moderator)
+    repo.update_role(actor.id, UserRole::Admin, UserRole::Moderator)
         .await
         .unwrap();
     assert!(matches!(

@@ -2,8 +2,12 @@
 
 ## Baseline
 
-The Rust/Axum demo requires an invitation for registration and supports password login. It issues
-HS256 access tokens for one configured audience, rotates opaque refresh tokens
+The Rust/Axum demo requires an invitation for registration. Login requires a
+password plus an operator-provisioned TOTP for `admin` and `super_admin`.
+Other accounts use passwords. Redis limits attempts per normalized account
+and socket peer. See the [login contract](../API.md#administrator-login).
+
+The service issues HS256 access tokens for one configured audience, rotates opaque refresh tokens
 in PostgreSQL and checks endpoint permissions against globally assigned roles.
 Redis stores access-token deny entries, token versions and cached permissions.
 The default access-token lifetime is 15 minutes. The service has no OAuth

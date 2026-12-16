@@ -112,7 +112,11 @@ impl AuthService {
         if self.users.find_by_email(&email).await?.is_some() {
             return Err(ServiceError::EmailAlreadyRegistered);
         }
-        let user = User::new(email, hashing::hash_password(password)?, UserRole::Admin);
+        let user = User::new(
+            email,
+            hashing::hash_password(password)?,
+            UserRole::SuperAdmin,
+        );
         self.users.create(&user).await
     }
 

@@ -1,3 +1,4 @@
+pub mod access;
 pub mod admin;
 pub mod auth;
 
@@ -92,6 +93,7 @@ fn authenticated_routes(state: &AppState) -> Router<AppState> {
     // per-route permission checks inside it.
     session
         .merge(administration)
+        .merge(access::routes())
         .route_layer(axum::middleware::from_fn_with_state::<
             _,
             _,

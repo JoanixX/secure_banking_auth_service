@@ -5,8 +5,9 @@
 # the JetBrains HTTP client. Both substitute {{variables}} and both can capture
 # a value from a response, which is what the @name annotations below are for.
 #
-# Bring the stack up first:
-#     docker compose up --build
+# Follow the README quick start and enroll the local administrator first.
+# The VS Code REST Client prompts for a fresh code at each admin login.
+# Use a private local variable for other clients. Never save codes here.
 
 @host = http://localhost:3000
 @admin_email = admin@bank.example
@@ -18,13 +19,15 @@
 GET {{host}}/health
 
 ### 0a. Sign in as the local administrator.
+# @prompt totp Enter the six-digit authenticator code
 # @name issuerLogin
 POST {{host}}/api/v1/auth/login
 Content-Type: application/json
 
 {
   "email": "{{admin_email}}",
-  "password": "{{admin_password}}"
+  "password": "{{admin_password}}",
+  "totp": "{{totp}}"
 }
 
 ### 0b. Invite a fresh address. Change @email before repeating the walkthrough.
@@ -206,13 +209,15 @@ Content-Type: application/json
 # ---------------------------------------------------------------------------
 
 ### 11. Sign in as the administrator.
+# @prompt totp Enter a fresh authenticator code
 # @name adminLogin
 POST {{host}}/api/v1/auth/login
 Content-Type: application/json
 
 {
   "email": "{{admin_email}}",
-  "password": "{{admin_password}}"
+  "password": "{{admin_password}}",
+  "totp": "{{totp}}"
 }
 
 @admin_token = {{adminLogin.response.body.access_token}}

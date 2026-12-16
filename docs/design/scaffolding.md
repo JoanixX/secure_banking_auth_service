@@ -2,12 +2,11 @@
 
 ## Existing file responsibilities
 
-The current checkout supplies the original prompt's Rust scaffolding. Keep its
-entry points while defining the next changes at the existing ports and adapters
-boundaries.
+The Rust crate separates the domain, use cases, adapters and HTTP routes.
 
 | File under `backend/` | Responsibility and boundary |
 | --- | --- |
+| `src/domain/invitation.rs` | Issuer, normalized address, credential digest and expiration. Keeps raw codes out of persistence. |
 | `src/domain/user.rs` | Identity, email normalization and global role. Excludes password hashes from serialized users. |
 | `src/domain/permission.rs` | Stable permission identifiers. Centralizes their vocabulary for guards and storage. |
 | `src/domain/session.rs` | Refresh credential records, validity and revocation reasons. Keeps lifecycle state independent of HTTP and Redis. |
@@ -16,7 +15,7 @@ boundaries.
 | `src/core/services/admin_service.rs` | Administrative operations and their domain invariants. Keeps role mutations away from transport details. |
 | `src/infra/security/hashing.rs` | Argon2id password operations. Isolates password-hashing parameters and error handling. |
 | `src/infra/security/token.rs` | JWT issuance and verification, plus refresh-token hashing. Centralizes cryptographic choices and claim validation. |
-| `src/infra/repo/user_repo.rs` | PostgreSQL identity persistence and row mapping. |
+| `src/infra/repo/user_repo.rs` | PostgreSQL identity persistence, invitation lifecycle and atomic enrollment. |
 | `src/infra/repo/refresh_token_repo.rs` | PostgreSQL refresh-family storage and atomic rotation. |
 | `src/infra/repo/permission_repo.rs` | Role-grant persistence and Redis permission caching. |
 | `src/infra/cache/revocation.rs` | Redis deny entries and token versions. Keeps cache errors visible to authorization. |
@@ -36,16 +35,15 @@ boundaries.
 | `migrations/0001_users.sql` | Users, password hashes and global role storage. |
 | `migrations/0002_refresh_tokens.sql` | Refresh families, token digests and lifecycle state. |
 | `migrations/0003_role_permissions.sql` | Role-permission mappings and initial grants. |
+| `migrations/0004_invitations.sql` | Current invitation per address with cancellation and consumption state. |
 
 ## Proposed files and contracts
 
 The design files in this directory are the scaffolding for future changes.
-These paths describe planned file boundaries. No new endpoints are registered
-by this stage.
+These paths describe planned file boundaries for scoped access and incidents.
 
 | Proposed file under `backend/` | Responsibility and first acceptance check |
 | --- | --- |
-| `src/domain/invitation.rs` | Address-bound invitation lifecycle. Expired, consumed and withdrawn invitations cannot create grants. |
 | `src/domain/client.rs` | Client type, audience and allowed scopes. A request cannot exceed the registered grant policy. |
 | `src/domain/access_grant.rs` | Platform and application grants, memberships and delegated subject assignments. Identical roles in different applications cannot authorize across applications. |
 | `src/domain/incident.rs` | Incident state, eligibility and strict quorum. Validate empty, exact-25% and above-25% electorates. |
@@ -62,11 +60,11 @@ by this stage.
 | `src/api/routes/enrollment.rs` | Expose invitation operations through authenticated admin routes and a limited redemption endpoint. |
 | `src/api/routes/oauth.rs` | Expose authorization, token and key-discovery endpoints when their contracts are ready. |
 | `src/api/routes/incidents.rs` | Expose reporting, voting and recovery actions with step-up authorization. |
-| `migrations/0004_identity_access.sql` | Add clients, codes, scoped grants, invitations and durable revocation versions. Require a compatibility and backfill review. |
-| `migrations/0005_incident_audit.sql` | Add incident, eligibility, vote, audit and outbox tables with uniqueness and referential constraints. |
+| `migrations/0005_identity_access.sql` | Add clients, codes, scoped grants, invitation memberships and durable revocation versions. Require a compatibility and backfill review. |
+| `migrations/0006_incident_audit.sql` | Add incident, eligibility, vote, audit and outbox tables with uniqueness and referential constraints. |
 
 Add durable schema and repository contracts before wiring callers. Backfill
 versions and bound freshness before distributing verification or activating
-sensitive routes. Migrate the current demo accounts explicitly before
-disabling public registration. Enable enrollment, authorization and incident
+sensitive routes. Migrate existing accounts into scoped memberships before
+enabling delegated administration. Enable new authorization and incident
 routes only after their corresponding end-to-end and failure-mode checks pass.

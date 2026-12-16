@@ -53,7 +53,7 @@ fn to_internal(error: sqlx::Error) -> ServiceError {
 async fn require_issuer(tx: &mut sqlx::PgConnection, actor: Uuid) -> ServiceResult<()> {
     sqlx::query(
         "SELECT 1 FROM users u JOIN role_permissions p ON p.role = u.role
-         WHERE u.id = $1 AND u.is_active AND u.role = 'admin'
+         WHERE u.id = $1 AND u.is_active AND u.role IN ('admin', 'super_admin')
            AND p.permission = 'users:write' FOR SHARE OF u, p",
     )
     .bind(actor)
@@ -222,13 +222,19 @@ impl UserRepository for PgUserRepository {
         rows.iter().map(map_user).collect()
     }
 
-    async fn update_role(&self, id: Uuid, role: UserRole) -> ServiceResult<User> {
+    async fn update_role(
+        &self,
+        id: Uuid,
+        expected: UserRole,
+        role: UserRole,
+    ) -> ServiceResult<User> {
         let row = sqlx::query(&format!(
-            "UPDATE users SET role = $2, updated_at = $3 WHERE id = $1 RETURNING {COLUMNS}"
+            "UPDATE users SET role = $2, updated_at = $3 WHERE id = $1 AND role = $4 RETURNING {COLUMNS}"
         ))
         .bind(id)
         .bind(role.as_str())
         .bind(Utc::now())
+        .bind(expected.as_str())
         .fetch_optional(&self.pool)
         .await
         .map_err(to_internal)?
@@ -237,13 +243,19 @@ impl UserRepository for PgUserRepository {
         map_user(&row)
     }
 
-    async fn update_active(&self, id: Uuid, is_active: bool) -> ServiceResult<User> {
+    async fn update_active(
+        &self,
+        id: Uuid,
+        expected: UserRole,
+        is_active: bool,
+    ) -> ServiceResult<User> {
         let row = sqlx::query(&format!(
-            "UPDATE users SET is_active = $2, updated_at = $3 WHERE id = $1 RETURNING {COLUMNS}"
+            "UPDATE users SET is_active = $2, updated_at = $3 WHERE id = $1 AND role = $4 RETURNING {COLUMNS}"
         ))
         .bind(id)
         .bind(is_active)
         .bind(Utc::now())
+        .bind(expected.as_str())
         .fetch_optional(&self.pool)
         .await
         .map_err(to_internal)?

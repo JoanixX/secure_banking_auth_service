@@ -10,10 +10,13 @@ use uuid::Uuid;
 
 use crate::core::error::{ServiceError, ServiceResult};
 use crate::core::ports::{RefreshTokenRepository, RevocationStore, UserRepository};
+use crate::domain::invitation::Invitation;
 use crate::domain::session::{RefreshTokenRecord, RevocationReason};
 use crate::domain::user::{normalize_email, User, UserRole};
 use crate::infra::security::hashing;
-use crate::infra::security::token::{hash_refresh_token, Claims, TokenService};
+use crate::infra::security::token::{
+    hash_invitation_token, hash_refresh_token, Claims, TokenService,
+};
 
 pub const MIN_PASSWORD_LENGTH: usize = 8;
 
@@ -25,6 +28,13 @@ pub struct IssuedTokens {
     pub token_type: &'static str,
     /// Access-token lifetime in seconds.
     pub expires_in: i64,
+}
+
+#[derive(Serialize)]
+pub struct IssuedInvitation {
+    pub id: Uuid,
+    pub invitation_token: String,
+    pub expires_at: chrono::DateTime<Utc>,
 }
 
 pub struct AuthService {
@@ -52,23 +62,58 @@ impl AuthService {
         }
     }
 
-    pub async fn register(&self, email: &str, password: &str) -> ServiceResult<User> {
+    pub async fn invite(&self, actor: Uuid, email: &str) -> ServiceResult<IssuedInvitation> {
+        let email = normalize_email(email);
+        validate_email(&email)?;
+        let token = self.tokens.issue_invitation_token();
+        let invitation = Invitation {
+            id: Uuid::new_v4(),
+            email,
+            token_hash: token.hash,
+            issued_by: actor,
+            expires_at: Utc::now() + Duration::hours(24),
+        };
+        self.users.issue_invitation(&invitation).await?;
+        info!(actor_id = %actor, invitation_id = %invitation.id, "invitation issued");
+        Ok(IssuedInvitation {
+            id: invitation.id,
+            invitation_token: token.raw,
+            expires_at: invitation.expires_at,
+        })
+    }
+
+    pub async fn revoke_invitation(&self, actor: Uuid, id: Uuid) -> ServiceResult<()> {
+        self.users.revoke_invitation(id, actor).await?;
+        info!(actor_id = %actor, invitation_id = %id, "invitation revoked");
+        Ok(())
+    }
+
+    pub async fn register(
+        &self,
+        email: &str,
+        password: &str,
+        invitation_token: &str,
+    ) -> ServiceResult<User> {
         let email = normalize_email(email);
         validate_credentials(&email, password)?;
+        let digest = hash_invitation_token(invitation_token);
+        self.users.check_invitation(&email, &digest).await?;
+        let password_hash = hashing::hash_password(password)?;
+        let user = User::new(email, password_hash, UserRole::User);
+        let created = self.users.create_invited(&user, &digest).await?;
+        info!(user_id = %created.id, "invitation redeemed");
+        Ok(created)
+    }
 
+    /// Only the composition root may provision the initial administrator.
+    pub(crate) async fn bootstrap_admin(&self, email: &str, password: &str) -> ServiceResult<User> {
+        let email = normalize_email(email);
+        validate_credentials(&email, password)?;
         if self.users.find_by_email(&email).await?.is_some() {
             return Err(ServiceError::EmailAlreadyRegistered);
         }
-
-        let password_hash = hashing::hash_password(password).map_err(ServiceError::Internal)?;
-        // Self-registration always lands in the least-privileged role. Nothing
-        // a caller sends can name the role it wants; only an existing
-        // administrator can change one.
-        let user = User::new(email, password_hash, UserRole::User);
-        let created = self.users.create(&user).await?;
-
-        info!(user_id = %created.id, "user registered");
-        Ok(created)
+        let user = User::new(email, hashing::hash_password(password)?, UserRole::Admin);
+        self.users.create(&user).await
     }
 
     pub async fn login(&self, email: &str, password: &str) -> ServiceResult<IssuedTokens> {
@@ -322,19 +367,21 @@ impl AuthService {
     }
 }
 
-fn validate_credentials(email: &str, password: &str) -> ServiceResult<()> {
-    // The HTTP layer validates its own DTOs, but the core does not trust that
-    // it was called through the HTTP layer.
-    let looks_like_an_address = email
-        .split_once('@')
-        .is_some_and(|(local, domain)| !local.is_empty() && domain.contains('.'));
-
-    if !looks_like_an_address {
+fn validate_email(email: &str) -> ServiceResult<()> {
+    if !validator::validate_email(email)
+        || !email
+            .rsplit_once('@')
+            .is_some_and(|(_, domain)| domain.contains('.'))
+    {
         return Err(ServiceError::Validation(
             "email address is not valid".into(),
         ));
     }
+    Ok(())
+}
 
+fn validate_credentials(email: &str, password: &str) -> ServiceResult<()> {
+    validate_email(email)?;
     if password.chars().count() < MIN_PASSWORD_LENGTH {
         return Err(ServiceError::Validation(format!(
             "password must be at least {MIN_PASSWORD_LENGTH} characters"

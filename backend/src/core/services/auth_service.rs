@@ -9,7 +9,9 @@ use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::core::error::{ServiceError, ServiceResult};
-use crate::core::ports::{RefreshTokenRepository, RevocationStore, UserRepository};
+use crate::core::ports::{
+    LoginProtection, RefreshTokenRepository, RevocationStore, UserRepository,
+};
 use crate::domain::invitation::Invitation;
 use crate::domain::session::{RefreshTokenRecord, RevocationReason};
 use crate::domain::user::{normalize_email, User, UserRole};
@@ -43,6 +45,8 @@ pub struct AuthService {
     revocations: Arc<dyn RevocationStore>,
     tokens: Arc<TokenService>,
     refresh_ttl: Duration,
+    protection: Arc<dyn LoginProtection>,
+    hash_slots: Arc<tokio::sync::Semaphore>,
 }
 
 impl AuthService {
@@ -52,6 +56,7 @@ impl AuthService {
         revocations: Arc<dyn RevocationStore>,
         tokens: Arc<TokenService>,
         refresh_ttl_days: i64,
+        protection: Arc<dyn LoginProtection>,
     ) -> Self {
         Self {
             users,
@@ -59,6 +64,8 @@ impl AuthService {
             revocations,
             tokens,
             refresh_ttl: Duration::days(refresh_ttl_days),
+            protection,
+            hash_slots: Arc::new(tokio::sync::Semaphore::new(4)),
         }
     }
 
@@ -120,34 +127,52 @@ impl AuthService {
         self.users.create(&user).await
     }
 
-    pub async fn login(&self, email: &str, password: &str) -> ServiceResult<IssuedTokens> {
+    pub async fn login(
+        &self,
+        email: &str,
+        password: &str,
+        totp: Option<&str>,
+        peer: std::net::IpAddr,
+    ) -> ServiceResult<IssuedTokens> {
         let email = normalize_email(email);
+        self.protection.admit(&email, peer).await?;
         let user = self.users.find_by_email(&email).await?;
 
-        let Some(user) = user else {
-            // Verify against a throwaway hash anyway. Returning early here
-            // would make "no such account" measurably faster than "wrong
-            // password" and turn the login endpoint into an account
-            // enumeration oracle.
-            let _ = hashing::verify_password(password, decoy_hash());
-            return Err(ServiceError::InvalidCredentials);
-        };
-
-        if !hashing::verify_password(password, &user.password_hash)
-            .map_err(ServiceError::Internal)?
-        {
-            return Err(ServiceError::InvalidCredentials);
-        }
+        // Retain capacity until the blocking job exits, even if the client
+        // disconnects. Unknown addresses still pay for a decoy verification.
+        let permit = self
+            .hash_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| ServiceError::LoginUnavailable)?;
+        let hash = user.as_ref().map(|u| u.password_hash.clone());
+        let password = password.to_owned();
+        let valid = tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            hashing::verify_password(&password, hash.as_deref().unwrap_or_else(|| decoy_hash()))
+        })
+        .await
+        .map_err(anyhow::Error::from)??;
+        let user = user
+            .filter(|_| valid)
+            .ok_or(ServiceError::InvalidCredentials)?;
 
         if !user.is_active {
             return Err(ServiceError::AccountDeactivated);
+        }
+
+        let mfa_verified = user.role.requires_mfa();
+        if mfa_verified {
+            self.protection
+                .verify_totp(user.id, totp.unwrap_or_default())
+                .await?;
         }
 
         // A sign-in opens a new rotation chain. Chains are independent, so
         // revoking the one belonging to a stolen token does not sign the user
         // out of their other devices.
         let family_id = Uuid::new_v4();
-        let issued = self.issue_pair(&user, family_id).await?;
+        let issued = self.issue_pair(&user, family_id, mfa_verified).await?;
 
         info!(user_id = %user.id, %family_id, "user signed in");
         Ok(issued)
@@ -190,7 +215,11 @@ impl AuthService {
             return Err(ServiceError::AccountDeactivated);
         }
 
-        let successor = self.new_refresh_record(user.id, record.family_id);
+        if user.role.requires_mfa() && !record.mfa_verified {
+            return Err(ServiceError::InvalidRefreshToken);
+        }
+
+        let successor = self.new_refresh_record(user.id, record.family_id, record.mfa_verified);
         let (raw_refresh, successor_record) = successor;
 
         // The repository consumes the presented row and inserts its successor
@@ -212,7 +241,7 @@ impl AuthService {
             return Err(ServiceError::RefreshTokenReuseDetected);
         }
 
-        let access_token = self.mint_access_token(&user).await?;
+        let access_token = self.mint_access_token(&user, record.mfa_verified).await?;
 
         Ok(IssuedTokens {
             access_token: access_token.0,
@@ -325,10 +354,15 @@ impl AuthService {
         self.invalidate_issued_tokens(record.user_id).await
     }
 
-    async fn issue_pair(&self, user: &User, family_id: Uuid) -> ServiceResult<IssuedTokens> {
-        let (access_token, expires_in) = self.mint_access_token(user).await?;
+    async fn issue_pair(
+        &self,
+        user: &User,
+        family_id: Uuid,
+        mfa_verified: bool,
+    ) -> ServiceResult<IssuedTokens> {
+        let (access_token, expires_in) = self.mint_access_token(user, mfa_verified).await?;
 
-        let (raw_refresh, record) = self.new_refresh_record(user.id, family_id);
+        let (raw_refresh, record) = self.new_refresh_record(user.id, family_id, mfa_verified);
         self.refresh_tokens.insert(&record).await?;
 
         Ok(IssuedTokens {
@@ -340,17 +374,26 @@ impl AuthService {
     }
 
     /// Mint an access token stamped with the user's current token version.
-    async fn mint_access_token(&self, user: &User) -> ServiceResult<(String, i64)> {
+    async fn mint_access_token(
+        &self,
+        user: &User,
+        mfa_verified: bool,
+    ) -> ServiceResult<(String, i64)> {
         let version = self.revocations.token_version(user.id).await?;
         let (token, claims) = self
             .tokens
-            .issue_access_token(user.id, user.role, version)
+            .issue_access_token(user.id, user.role, version, mfa_verified)
             .map_err(ServiceError::Internal)?;
 
         Ok((token, claims.exp - claims.iat))
     }
 
-    fn new_refresh_record(&self, user_id: Uuid, family_id: Uuid) -> (String, RefreshTokenRecord) {
+    fn new_refresh_record(
+        &self,
+        user_id: Uuid,
+        family_id: Uuid,
+        mfa_verified: bool,
+    ) -> (String, RefreshTokenRecord) {
         let now = Utc::now();
         let opaque = self.tokens.issue_refresh_token();
 
@@ -358,6 +401,7 @@ impl AuthService {
             id: Uuid::new_v4(),
             user_id,
             family_id,
+            mfa_verified,
             token_hash: opaque.hash,
             issued_at: now,
             expires_at: now + self.refresh_ttl,

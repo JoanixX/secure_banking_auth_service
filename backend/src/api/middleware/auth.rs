@@ -67,6 +67,10 @@ async fn authorize(
         .user_id()
         .map_err(|error| ApiError::Unauthenticated(error.to_string()))?;
 
+    if claims.role.requires_mfa() && !claims.mfa_verified {
+        return Err(ServiceError::TokenRevoked.into());
+    }
+
     if state.revocations.is_jti_revoked(&claims.jti).await? {
         return Err(ServiceError::TokenRevoked.into());
     }

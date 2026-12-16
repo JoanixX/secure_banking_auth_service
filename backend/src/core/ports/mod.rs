@@ -119,3 +119,11 @@ pub trait PermissionResolver: Send + Sync {
         permissions: &[Permission],
     ) -> ServiceResult<()>;
 }
+
+#[async_trait]
+pub trait LoginProtection: Send + Sync {
+    /// Reserve capacity before account lookup and password verification.
+    async fn admit(&self, email: &str, peer: std::net::IpAddr) -> ServiceResult<()>;
+    /// Consume exactly one time step, including on the first sign-in.
+    async fn verify_totp(&self, id: Uuid, code: &str) -> ServiceResult<()>;
+}

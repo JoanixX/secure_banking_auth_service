@@ -92,7 +92,10 @@ impl Fixture {
             role,
         );
         self.users.create(&user).await.unwrap();
-        let (token, _) = self.tokens.issue_access_token(user.id, role, 0).unwrap();
+        let (token, _) = self
+            .tokens
+            .issue_access_token(user.id, role, 0, role.requires_mfa())
+            .unwrap();
         Client {
             id: user.id,
             token,

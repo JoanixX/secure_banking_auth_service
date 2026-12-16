@@ -22,7 +22,7 @@ use secure_auth_service::api::state::AppState;
 use secure_auth_service::config::Config;
 use secure_auth_service::core::error::{ServiceError, ServiceResult};
 use secure_auth_service::core::ports::{
-    PermissionResolver, RefreshTokenRepository, RevocationStore, UserRepository,
+    LoginProtection, PermissionResolver, RefreshTokenRepository, RevocationStore, UserRepository,
 };
 use secure_auth_service::core::services::access_service::AccessService;
 use secure_auth_service::core::services::admin_service::AdminService;
@@ -46,6 +46,23 @@ pub const DEFAULT_PASSWORD: &str = "correct-horse-battery";
 // ---------------------------------------------------------------------------
 // In-memory adapters
 // ---------------------------------------------------------------------------
+
+struct FixtureLogin;
+
+#[async_trait]
+impl LoginProtection for FixtureLogin {
+    async fn admit(&self, _: &str, _: std::net::IpAddr) -> ServiceResult<()> {
+        Ok(())
+    }
+
+    async fn verify_totp(&self, _: Uuid, code: &str) -> ServiceResult<()> {
+        if code == "123456" {
+            Ok(())
+        } else {
+            Err(ServiceError::InvalidCredentials)
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct InMemoryUserRepository {
@@ -468,6 +485,7 @@ impl TestApp {
             revocations.clone(),
             tokens.clone(),
             config.refresh_token_expiration_days,
+            Arc::new(FixtureLogin),
         ));
 
         let admin = Arc::new(AdminService::new(
@@ -508,7 +526,7 @@ impl TestApp {
     pub fn foreign_token_for_audience(&self, audience: &str) -> String {
         let foreign = TokenService::new(JWT_SECRET, JWT_ISSUER.into(), audience.into(), 15);
         foreign
-            .issue_access_token(Uuid::new_v4(), UserRole::User, 0)
+            .issue_access_token(Uuid::new_v4(), UserRole::User, 0, false)
             .expect("minting a token cannot fail")
             .0
     }
@@ -557,7 +575,7 @@ impl TestApp {
             .request(
                 "POST",
                 "/api/v1/auth/login",
-                Some(json!({ "email": email, "password": password })),
+                Some(json!({ "email": email, "password": password, "totp": "123456" })),
                 None,
             )
             .await;
@@ -621,6 +639,7 @@ pub fn test_config(access_ttl_minutes: i64) -> Config {
         database_max_connections: 1,
         redis_url: "redis://unused".into(),
         jwt_secret: JWT_SECRET.into(),
+        mfa_key: [7; 32],
         jwt_issuer: JWT_ISSUER.into(),
         jwt_audience: JWT_AUDIENCE.into(),
         jwt_expiration_minutes: access_ttl_minutes,

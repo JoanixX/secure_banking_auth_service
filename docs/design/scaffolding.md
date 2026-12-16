@@ -18,6 +18,8 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | `src/core/ports/mod.rs` | Repository, revocation and permission contracts. Allows rules to run against in-memory adapters. |
 | `src/core/services/auth_service.rs` | Registration, login, rotation and logout orchestration. Keeps credential policy out of handlers. |
 | `src/core/services/admin_service.rs` | Administrative operations and their domain invariants. Keeps role mutations away from transport details. |
+| `src/infra/security/login.rs` | Enforces atomic Redis login budgets and emits pseudonymous threshold events. |
+| `src/infra/security/totp.rs` | Provisions encrypted seeds, verifies time steps and rejects replay across replicas. |
 | `src/infra/security/hashing.rs` | Argon2id password operations. Isolates password-hashing parameters and error handling. |
 | `src/infra/security/token.rs` | JWT issuance and verification, plus refresh-token hashing. Centralizes cryptographic choices and claim validation. |
 | `src/infra/repo/user_repo.rs` | PostgreSQL identity persistence, invitation lifecycle and atomic enrollment. |
@@ -36,12 +38,14 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | `src/config/mod.rs` | Validates deployment configuration. |
 | `src/utils/telemetry.rs` | Structured operational logging. |
 | `src/lib.rs` | Connects ports to concrete adapters and bootstraps the demo administrator. |
-| `src/main.rs` | Starts telemetry, applies migrations, checks services and serves HTTP. |
+| `src/main.rs` | Runs private operator enrollment or starts the API with migrations and socket peer metadata. |
 | `migrations/0001_users.sql` | Users, password hashes and global role storage. |
 | `migrations/0002_refresh_tokens.sql` | Refresh families, token digests and lifecycle state. |
 | `migrations/0003_role_permissions.sql` | Role-permission mappings and initial grants. |
 | `migrations/0004_invitations.sql` | Current invitation per address with cancellation and consumption state. |
 | `migrations/0005_scoped_access.sql` | Super administrator grants, applications, teams and cascading assignment removal. |
+| `migrations/0006_admin_mfa.sql` | Stores encrypted factors and records second-factor proof on refresh chains. |
+| `tests/login_security.rs` | Verifies enrollment, replay, rotation, login budgets and dependency failures. |
 
 ## Proposed files and contracts
 
@@ -60,12 +64,12 @@ These paths describe planned file boundaries for scoped access and incidents.
 | `src/infra/repo/incident_repo.rs` | Store cases, eligibility, votes and suspension decisions. Couple decisions to audit and outbox writes. |
 | `src/infra/repo/audit_repo.rs` | Append audit events and enqueue notifications transactionally. Record denial outcomes without logging credential material. |
 | `src/infra/notifications/email.rs` | Deliver approved templates from outbox entries. Retrying an event must not duplicate the intended notification. |
-| `src/infra/cache/rate_limit.rs` | Atomic per-account, source and client budgets. Test overlap, concurrency and unavailable Redis. |
+| `src/infra/cache/rate_limit.rs` | Extend login budgets to other routes and client identities. Test overlap, concurrency and unavailable Redis. |
 | `src/api/routes/enrollment.rs` | Expose invitation operations through authenticated admin routes and a limited redemption endpoint. |
 | `src/api/routes/oauth.rs` | Expose authorization, token and key-discovery endpoints when their contracts are ready. |
 | `src/api/routes/incidents.rs` | Expose reporting, voting and recovery actions with step-up authorization. |
-| `migrations/0006_identity_access.sql` | Add clients, codes, invitation memberships and durable revocation versions. Require a compatibility and backfill review. |
-| `migrations/0007_incident_audit.sql` | Add incident, eligibility, vote, audit and outbox tables with uniqueness and referential constraints. |
+| `migrations/0007_identity_access.sql` | Add clients, codes, invitation memberships and durable revocation versions. Require a compatibility and backfill review. |
+| `migrations/0008_incident_audit.sql` | Add incident, eligibility, vote, audit and outbox tables with uniqueness and referential constraints. |
 
 Add durable schema and repository contracts before wiring callers. Backfill
 versions and bound freshness before distributing verification or activating

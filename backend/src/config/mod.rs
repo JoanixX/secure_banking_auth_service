@@ -8,7 +8,7 @@ use serde::Deserialize;
 /// misconfigured process fails while it is starting rather than in the middle
 /// of a request. Values come from `config/default.toml` if present and are then
 /// overridden by `AUTH_`-prefixed environment variables.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Config {
     pub port: u16,
     pub database_url: String,
@@ -17,6 +17,8 @@ pub struct Config {
 
     /// HMAC signing key. Symmetric, so every holder can mint as well as verify.
     pub jwt_secret: String,
+    #[serde(deserialize_with = "read_mfa_key")]
+    pub mfa_key: [u8; 32],
     /// Written into `iss` and required on verification.
     pub jwt_issuer: String,
     /// Written into `aud` and required on verification.
@@ -35,6 +37,14 @@ pub struct Config {
     /// Optional first administrator, created on startup if absent.
     pub bootstrap_admin_email: Option<String>,
     pub bootstrap_admin_password: Option<String>,
+}
+
+fn read_mfa_key<'de, D: serde::Deserializer<'de>>(input: D) -> Result<[u8; 32], D::Error> {
+    let encoded = String::deserialize(input)?;
+    let mut key = [0; 32];
+    hex::decode_to_slice(encoded, &mut key)
+        .map_err(|_| serde::de::Error::custom("AUTH_MFA_KEY must be 64 hex characters"))?;
+    Ok(key)
 }
 
 impl Config {
@@ -78,6 +88,13 @@ impl Config {
         anyhow::ensure!(
             self.refresh_token_expiration_days > 0,
             "AUTH_REFRESH_TOKEN_EXPIRATION_DAYS must be positive"
+        );
+
+        anyhow::ensure!(
+            self.mfa_key != [0; 32]
+                && !hex::encode(self.mfa_key).eq_ignore_ascii_case(&self.jwt_secret)
+                && self.mfa_key.as_slice() != self.jwt_secret.as_bytes(),
+            "AUTH_MFA_KEY must be random and independent of AUTH_JWT_SECRET"
         );
 
         if self.bootstrap_admin_email.is_some() != self.bootstrap_admin_password.is_some() {

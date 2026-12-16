@@ -49,6 +49,12 @@
               <input id="admin-password" type="password" autocomplete="off" />
             </label>
           </div>
+          <label>
+            Authenticator code
+            <input id="admin-totp" type="password" inputmode="numeric" maxlength="6"
+                   placeholder="6 digits" autocomplete="one-time-code" />
+          </label>
+          <p class="hint">First sign-in? Run <code>docker compose exec backend secure_auth_service enroll-mfa</code> in a private terminal.</p>
           <div class="actions">
             <button id="issue" type="button">Issue invitation</button>
           </div>

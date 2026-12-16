@@ -38,6 +38,7 @@ services:
       # shorter than 32 characters, and this one is public, so it protects
       # nothing outside a local machine.
       AUTH_JWT_SECRET: ${AUTH_JWT_SECRET:-local-development-secret-change-before-any-real-use}
+      AUTH_MFA_KEY: ${AUTH_MFA_KEY:-}
       AUTH_CORS_ALLOWED_ORIGINS: http://localhost:8080
       # Creates the first administrator on an empty database. Remove both
       # variables once a real administrator exists.

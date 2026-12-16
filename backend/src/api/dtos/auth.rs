@@ -26,8 +26,10 @@ pub struct RegisterRequest {
     pub password: String,
 }
 
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Deserialize, Validate)]
 pub struct LoginRequest {
+    pub totp: Option<String>,
+
     #[validate(email(message = "must be a valid email address"))]
     pub email: String,
 

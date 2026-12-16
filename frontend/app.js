@@ -18,6 +18,7 @@ const elements = {
   password: document.getElementById("password"),
   invitation: document.getElementById("invitation"),
   adminEmail: document.getElementById("admin-email"),
+  adminTotp: document.getElementById("admin-totp"),
   adminPassword: document.getElementById("admin-password"),
   issue: document.getElementById("issue"),
   notice: document.getElementById("notice"),
@@ -327,7 +328,7 @@ function block(label, payload) {
 
   const pre = document.createElement("pre");
   const redact = (key, value) =>
-    key === "password" || key.endsWith("_token") ? "[redacted]" : value;
+    key === "password" || key === "totp" || key.endsWith("_token") ? "[redacted]" : value;
   pre.textContent =
     typeof payload === "string" ? payload : JSON.stringify(payload, redact, 2);
 
@@ -352,11 +353,19 @@ async function issueInvitation() {
   const login = await send("POST", "/api/v1/auth/login", {
     email: elements.adminEmail.value,
     password: elements.adminPassword.value,
+    totp: elements.adminTotp.value,
   });
   elements.adminPassword.value = "";
+  elements.adminTotp.value = "";
   const admin = login.body;
   if (!admin?.access_token) {
-    elements.notice.textContent = "Administrator sign-in failed. " + describe(login);
+    const hints = {
+      mfa_setup_required: "Set up the administrator authenticator in a private terminal first.",
+      mfa_required: "Enter a fresh six-digit code from your authenticator.",
+      invalid_credentials: "Check your credentials and use a new authenticator code.",
+      login_throttled: "Too many sign-in attempts. Wait a minute before retrying.",
+    };
+    elements.notice.textContent = hints[admin?.error] || "Administrator sign-in failed. " + describe(login);
     setBusy(false);
     return;
   }
@@ -411,6 +420,7 @@ function reset() {
   session.userId = null;
   elements.invitation.value = "";
   elements.adminPassword.value = "";
+  elements.adminTotp.value = "";
   elements.notice.textContent = "";
 
   elements.email.value = `casey-${Math.random().toString(36).slice(2, 8)}@bank.example`;

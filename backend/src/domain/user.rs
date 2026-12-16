@@ -54,6 +54,10 @@ pub enum UserRole {
 }
 
 impl UserRole {
+    pub fn requires_mfa(self) -> bool {
+        matches!(self, Self::Admin | Self::SuperAdmin)
+    }
+
     pub fn as_str(&self) -> &'static str {
         match self {
             UserRole::SuperAdmin => "super_admin",

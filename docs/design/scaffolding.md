@@ -6,6 +6,11 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 
 | File under `backend/` | Responsibility and boundary |
 | --- | --- |
+| `src/domain/access.rs` | Application roles, supported actions and team boundaries. |
+| `src/core/ports/access.rs` | Contract for reading and mutating scoped access. |
+| `src/core/services/access_service.rs` | Validates delegations and resolves the caller's effective application permissions. |
+| `src/infra/repo/access_repo.rs` | Locks team changes, verifies current authority and filters the roster in PostgreSQL. |
+| `src/api/routes/access.rs` | Authenticated application, membership, assignment and permission-check endpoints. |
 | `src/domain/invitation.rs` | Issuer, normalized address, credential digest and expiration. Keeps raw codes out of persistence. |
 | `src/domain/user.rs` | Identity, email normalization and global role. Excludes password hashes from serialized users. |
 | `src/domain/permission.rs` | Stable permission identifiers. Centralizes their vocabulary for guards and storage. |
@@ -36,6 +41,7 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | `migrations/0002_refresh_tokens.sql` | Refresh families, token digests and lifecycle state. |
 | `migrations/0003_role_permissions.sql` | Role-permission mappings and initial grants. |
 | `migrations/0004_invitations.sql` | Current invitation per address with cancellation and consumption state. |
+| `migrations/0005_scoped_access.sql` | Super administrator grants, applications, teams and cascading assignment removal. |
 
 ## Proposed files and contracts
 
@@ -45,14 +51,12 @@ These paths describe planned file boundaries for scoped access and incidents.
 | Proposed file under `backend/` | Responsibility and first acceptance check |
 | --- | --- |
 | `src/domain/client.rs` | Client type, audience and allowed scopes. A request cannot exceed the registered grant policy. |
-| `src/domain/access_grant.rs` | Platform and application grants, memberships and delegated subject assignments. Identical roles in different applications cannot authorize across applications. |
 | `src/domain/incident.rs` | Incident state, eligibility and strict quorum. Validate empty, exact-25% and above-25% electorates. |
 | `src/core/services/enrollment_service.rs` | Invitation issuance and redemption within the caller's grant ceiling. Concurrent redemption succeeds once. |
 | `src/core/services/authorization_service.rs` | Client-bound code exchange and resource policy decisions. Validate PKCE, grants and object scope at the relevant boundary. |
 | `src/core/services/incident_service.rs` | Case escalation, quorum, suspension and recovery authorization. Concurrent votes cross the threshold once. |
 | `src/infra/repo/invitation_repo.rs` | Atomic redemption with membership persistence. Test rollback after a failed grant. |
 | `src/infra/repo/client_repo.rs` | Client registration and authorization-code persistence. Consume each code at most once. |
-| `src/infra/repo/access_grant_repo.rs` | Query current memberships and delegated grants. Test isolation between teams and applications. |
 | `src/infra/repo/incident_repo.rs` | Store cases, eligibility, votes and suspension decisions. Couple decisions to audit and outbox writes. |
 | `src/infra/repo/audit_repo.rs` | Append audit events and enqueue notifications transactionally. Record denial outcomes without logging credential material. |
 | `src/infra/notifications/email.rs` | Deliver approved templates from outbox entries. Retrying an event must not duplicate the intended notification. |
@@ -60,11 +64,10 @@ These paths describe planned file boundaries for scoped access and incidents.
 | `src/api/routes/enrollment.rs` | Expose invitation operations through authenticated admin routes and a limited redemption endpoint. |
 | `src/api/routes/oauth.rs` | Expose authorization, token and key-discovery endpoints when their contracts are ready. |
 | `src/api/routes/incidents.rs` | Expose reporting, voting and recovery actions with step-up authorization. |
-| `migrations/0005_identity_access.sql` | Add clients, codes, scoped grants, invitation memberships and durable revocation versions. Require a compatibility and backfill review. |
-| `migrations/0006_incident_audit.sql` | Add incident, eligibility, vote, audit and outbox tables with uniqueness and referential constraints. |
+| `migrations/0006_identity_access.sql` | Add clients, codes, invitation memberships and durable revocation versions. Require a compatibility and backfill review. |
+| `migrations/0007_incident_audit.sql` | Add incident, eligibility, vote, audit and outbox tables with uniqueness and referential constraints. |
 
 Add durable schema and repository contracts before wiring callers. Backfill
 versions and bound freshness before distributing verification or activating
-sensitive routes. Migrate existing accounts into scoped memberships before
-enabling delegated administration. Enable new authorization and incident
+sensitive routes. Enroll existing accounts explicitly before delegating access. Enable new authorization and incident
 routes only after their corresponding end-to-end and failure-mode checks pass.

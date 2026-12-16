@@ -2,6 +2,8 @@
 //! depend on the core. Nothing in this module names Postgres or Redis, which is
 //! what lets the service tests run against in-memory doubles.
 
+pub mod access;
+
 use std::collections::HashSet;
 
 use async_trait::async_trait;
@@ -26,8 +28,18 @@ pub trait UserRepository: Send + Sync {
     async fn find_by_email(&self, email: &str) -> ServiceResult<Option<User>>;
     async fn find_by_id(&self, id: Uuid) -> ServiceResult<Option<User>>;
     async fn list(&self, limit: i64, offset: i64) -> ServiceResult<Vec<User>>;
-    async fn update_role(&self, id: Uuid, role: UserRole) -> ServiceResult<User>;
-    async fn update_active(&self, id: Uuid, is_active: bool) -> ServiceResult<User>;
+    async fn update_role(
+        &self,
+        id: Uuid,
+        expected: UserRole,
+        role: UserRole,
+    ) -> ServiceResult<User>;
+    async fn update_active(
+        &self,
+        id: Uuid,
+        expected: UserRole,
+        is_active: bool,
+    ) -> ServiceResult<User>;
     async fn update_password_hash(&self, id: Uuid, password_hash: &str) -> ServiceResult<()>;
 }
 

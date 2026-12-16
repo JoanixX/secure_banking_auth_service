@@ -21,9 +21,11 @@ use tracing::info;
 
 use crate::api::state::AppState;
 use crate::config::Config;
+use crate::core::services::access_service::AccessService;
 use crate::core::services::admin_service::AdminService;
 use crate::core::services::auth_service::AuthService;
 use crate::infra::cache::revocation::RedisRevocationStore;
+use crate::infra::repo::access_repo::PgAccessRepository;
 use crate::infra::repo::permission_repo::CachedPermissionResolver;
 use crate::infra::repo::refresh_token_repo::PgRefreshTokenRepository;
 use crate::infra::repo::user_repo::PgUserRepository;
@@ -35,6 +37,9 @@ use crate::infra::security::token::TokenService;
 /// exists and which adapter satisfies it. Tests build the same state with their
 /// own adapters.
 pub fn build_state(config: Config, pool: sqlx::PgPool, redis: redis::Client) -> AppState {
+    let access = Arc::new(AccessService::new(Arc::new(PgAccessRepository::new(
+        pool.clone(),
+    ))));
     let users = Arc::new(PgUserRepository::new(pool.clone()));
     let refresh_tokens = Arc::new(PgRefreshTokenRepository::new(pool.clone()));
     let revocations = Arc::new(RedisRevocationStore::new(redis.clone()));
@@ -67,6 +72,7 @@ pub fn build_state(config: Config, pool: sqlx::PgPool, redis: redis::Client) -> 
     ));
 
     AppState {
+        access,
         auth,
         admin,
         tokens,
@@ -76,7 +82,7 @@ pub fn build_state(config: Config, pool: sqlx::PgPool, redis: redis::Client) -> 
     }
 }
 
-/// Create the account an operator uses to make the first real administrator.
+/// Provision a super administrator at a new bootstrap address.
 ///
 /// Without this, a fresh database has no one who can grant anything, and the
 /// only way to promote the first user would be a manual UPDATE. The credentials
@@ -96,7 +102,7 @@ pub async fn bootstrap_admin(state: &AppState, config: &Config) -> Result<()> {
             info!(user_id = %user.id, "bootstrap administrator created");
         }
         Err(core::error::ServiceError::EmailAlreadyRegistered) => {
-            info!("bootstrap administrator already exists; leaving it untouched");
+            info!("bootstrap address already registered, preserving its current role");
         }
         Err(error) => return Err(error.into()),
     }

@@ -46,6 +46,8 @@ pub fn normalize_email(email: &str) -> String {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum UserRole {
+    #[serde(rename = "super_admin")]
+    SuperAdmin,
     Admin,
     Moderator,
     User,
@@ -54,13 +56,19 @@ pub enum UserRole {
 impl UserRole {
     pub fn as_str(&self) -> &'static str {
         match self {
+            UserRole::SuperAdmin => "super_admin",
             UserRole::Admin => "admin",
             UserRole::Moderator => "moderator",
             UserRole::User => "user",
         }
     }
 
-    pub const ALL: [UserRole; 3] = [UserRole::Admin, UserRole::Moderator, UserRole::User];
+    pub const ALL: [UserRole; 4] = [
+        UserRole::SuperAdmin,
+        UserRole::Admin,
+        UserRole::Moderator,
+        UserRole::User,
+    ];
 }
 
 impl fmt::Display for UserRole {
@@ -78,6 +86,7 @@ impl FromStr for UserRole {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         match value {
+            "super_admin" => Ok(UserRole::SuperAdmin),
             "admin" => Ok(UserRole::Admin),
             "moderator" => Ok(UserRole::Moderator),
             "user" => Ok(UserRole::User),

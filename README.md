@@ -31,7 +31,7 @@ verification succeeds.
 | Password guessing and enrollment abuse | Argon2id, generic sign-in errors and one-time invitations. | Bound concurrent hashing, add layered rate limiting, verify addresses and require administrator MFA. |
 | Refresh theft or replay | Hashed single-use refresh tokens, atomic rotation and family revocation. A concurrent duplicate can terminate the family. | Serialize refresh on the client, require reauthentication on ambiguous replay, and evaluate sender binding before permitting retry recovery. |
 | Access theft and stale decisions | HS256 JWTs, 15-minute default expiry and Redis revocation checks. Missing Redis keys imply no deny entry and a version of zero. | Durable versions and fail-closed enforcement with a measured containment target under 10 seconds after a decision. |
-| Cross-application or delegated privilege | Single configured audience and global role-based permissions. | Asymmetric signing, client policies, OAuth authorization code with PKCE, application scopes and resource-level delegation. |
+| Cross-application or delegated privilege | Single JWT audience, platform roles and per-team delegation checked in PostgreSQL. | Asymmetric signing, client policies, OAuth authorization code with PKCE and object-level checks in resource services. |
 | Incident handling and audit | Structured operational events and session revocation. | Durable audit, priority manager notification, authenticated quorum, account suspension and controlled recovery. |
 
 The design work makes the intended controls and rollout gates reviewable.
@@ -98,8 +98,8 @@ intermittent failure. A counter has no boundary to fall on the wrong side of.
 
 ### Permissions are checked per endpoint, and are data
 
-Every guarded route names the one permission it requires, attached as a layer at
-the route itself:
+Global permissions use a route guard. For example, changing a platform role
+requires `users:write` before the service checks the target account.
 
 ```rust
 .route(
@@ -108,19 +108,25 @@ the route itself:
 )
 ```
 
-A new endpoint cannot be added without stating what it needs — an unguarded
-route is a visible omission in the router, not a missing row in a table
-somewhere else. Authentication is a separate outer layer, so an unauthenticated
-request to a guarded route answers `401` rather than `403`, and the guards are
-attached with `route_layer` so a path that matches nothing still answers `404`
-instead of leaking which paths exist.
+Authentication runs before authorization. The global role travels in the JWT.
+The service resolves the role's permissions through Redis and PostgreSQL.
+Application access uses the authenticated subject and live PostgreSQL data.
 
-The grants themselves live in the `role_permissions` table and are editable
-through the API at runtime. The role travels in the token; what that role may do
-is resolved on each request and cached in Redis, so revoking a permission takes
-effect on the next request rather than when tokens expire. One rail is enforced
-in code: the `admin` role cannot be saved without `roles:write`, since removing
-it would leave no way to edit grants again.
+### Delegate five of seventeen accounts
+
+A `super_admin` creates an application and team, enrolls a manager and 17
+members, then assigns five member IDs to that manager. The manager's roster
+contains five entries. The manager can set `viewer`, `approver` or `none` for
+those five. Attempts to edit the other twelve receive 403. Withdrawing an
+assignment removes its grant, even for an already issued access token.
+
+The [API contract](docs/API.md#application-and-team-access) lists all nine
+operations. Try the [HTTP walkthrough](docs/scoped-access.http) or run
+`cargo test --locked --test scoped_access` with the integration variables
+below to exercise the 5-of-17 case, conflicting assignments and concurrent
+withdrawal. The payment permission check returns an authorization decision.
+A downstream payment service would still have to enforce the decision and
+check the actual resource.
 
 ### Passwords, and what the sign-in endpoint does not reveal
 
@@ -175,13 +181,25 @@ docker compose up --build
 ```
 
 That brings up Postgres, Redis, the service and a small browser demo. Migrations
-apply on startup, and an administrator is created from
+apply on startup, and a super administrator is created from
 `AUTH_BOOTSTRAP_ADMIN_EMAIL` and `AUTH_BOOTSTRAP_ADMIN_PASSWORD` if the address
 is not already registered.
 
 - API: `http://localhost:3000`, routes under `/api/v1`
 - Health: `http://localhost:3000/health`
 - Browser demo: `http://localhost:8080`
+
+### Upgrade existing deployments
+
+Migration `0005_scoped_access.sql` preserves platform roles. Existing
+administrators continue to manage invitations. Creating applications,
+managing teams and appointing administrators now require `super_admin`.
+Provision a dedicated account using the bootstrap variables with a new,
+operator-controlled email address and a fresh secret. Start one upgraded
+instance, verify the role with `GET /api/v1/me`, then remove the bootstrap
+settings. Reusing an existing email leaves its role and password intact.
+Use a coordinated rollout because older binaries cannot parse the new role.
+The Compose defaults are for local demonstrations only.
 
 ### Try invitation-only registration
 
@@ -226,8 +244,8 @@ HTTP. The rejection paths are covered there — expired token, revoked token,
 insufficient permission, reused refresh token, wrong password, deactivated
 account, unknown permission name.
 
-The adapter tests in `backend/tests/adapters_postgres_redis.rs` need real
-services, and cover what in-memory doubles cannot vouch for: that the SQL is
+The adapter and scoped authorization tests in `backend/tests/adapters_postgres_redis.rs`
+and `backend/tests/scoped_access.rs` need real services, and cover what in-memory doubles cannot vouch for: that the SQL is
 correct, that the conditional `UPDATE` really does make rotation single-use, and
 that Redis expiry behaves as assumed.
 

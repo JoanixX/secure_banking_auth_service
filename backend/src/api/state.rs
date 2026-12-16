@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use crate::config::Config;
 use crate::core::ports::{PermissionResolver, RevocationStore};
+use crate::core::services::access_service::AccessService;
 use crate::core::services::admin_service::AdminService;
 use crate::core::services::auth_service::AuthService;
 use crate::infra::security::token::TokenService;
@@ -10,6 +11,7 @@ use crate::infra::security::token::TokenService;
 /// pools: the only way to touch the database is through a port.
 #[derive(Clone)]
 pub struct AppState {
+    pub access: Arc<AccessService>,
     pub auth: Arc<AuthService>,
     pub admin: Arc<AdminService>,
     pub tokens: Arc<TokenService>,

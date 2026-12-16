@@ -14,13 +14,15 @@ permission list it in the table below; the permission is resolved from the
 caller's role on every request, so a grant edit takes effect without waiting for
 tokens to expire.
 
+See also [application and team access](#application-and-team-access).
+
 ## Endpoints
 
 | Method | Path | Auth | Permission | Request body | Success | Failure |
 |---|---|---|---|---|---|---|
 | GET | `/health` | none | — | — | `200` `{"status":"ok"}` | — |
-| POST | `/api/v1/admin/invitations` | admin bearer | `users:write` | `{"email"}` | `201` [Invitation](#invitation) | `403` `permission_denied`, `409` `email_already_registered`, `422` `validation_failed` |
-| POST | `/api/v1/admin/invitations/{id}/revoke` | admin bearer | `users:write` | — | `204` no body | `400` `invalid_invitation`, `403` `permission_denied` |
+| POST | `/api/v1/admin/invitations` | admin or super admin bearer | `users:write` | `{"email"}` | `201` [Invitation](#invitation) | `403` `permission_denied`, `409` `email_already_registered`, `422` `validation_failed` |
+| POST | `/api/v1/admin/invitations/{id}/revoke` | admin or super admin bearer | `users:write` | — | `204` no body | `400` `invalid_invitation`, `403` `permission_denied` |
 | POST | `/api/v1/auth/register` | invitation | — | `{"email","password","invitation_token"}` | `201` [User](#user) | `400` `invalid_invitation` or `bad_request`, `422` `validation_failed` |
 | POST | `/api/v1/auth/login` | none | — | `{"email","password"}` | `200` [Tokens](#tokens) | `401` `invalid_credentials`, `403` `account_deactivated`, `422` `validation_failed` |
 | POST | `/api/v1/auth/refresh` | none | — | `{"refresh_token"}` | `200` [Tokens](#tokens) | `401` `invalid_refresh_token`, `401` `refresh_token_reuse_detected`, `403` `account_deactivated` |
@@ -55,7 +57,7 @@ expected shape, or `500` `internal_error`.
 | `email` | Must be a valid address. Stored folded to lowercase, so `Casey@Bank.example` and `casey@bank.example` are one account. |
 | `password` (register) | At least 8 characters. |
 | `new_password` | At least 8 characters. |
-| `role` | One of `admin`, `moderator`, `user`. |
+| `role` | Role edits accept `admin`, `moderator`, `user`. Responses can also contain `super_admin`. |
 | `permissions[]` | Each entry must be one of the seven permission names below. An unrecognized name is rejected rather than dropped. |
 
 ## Response shapes
@@ -151,11 +153,54 @@ an operator is shown that a session exists, never how to present it.
 
 ```json
 [
+  { "role": "super_admin", "permissions": ["profile:read", "roles:read", "roles:write", "sessions:read", "sessions:revoke", "users:read", "users:write"] },
   { "role": "admin", "permissions": ["profile:read", "roles:read", "roles:write", "sessions:read", "sessions:revoke", "users:read", "users:write"] },
   { "role": "moderator", "permissions": ["profile:read", "sessions:read", "sessions:revoke", "users:read"] },
   { "role": "user", "permissions": ["profile:read"] }
 ]
 ```
+
+## Application and team access
+
+All paths are relative to `/api/v1` and require a bearer token. Replace
+`{scope}` with `applications/{application_id}/teams/{team_id}`. Use UUIDs for
+IDs. The team must belong to the selected application. The server derives the
+actor from the authenticated session.
+
+| Method and path | Caller | Input and success |
+| --- | --- | --- |
+| `POST /admin/applications` | Super administrator | `{"name":"Finance"}` → 201 with `id` and `name` |
+| `GET /admin/applications` | Super administrator | 200 with an array of applications containing `id`, `name` and a `teams` array |
+| `POST /admin/applications/{application_id}/teams` | Super administrator | `{"name":"Accounts payable"}` → 201 with `id` and `name` |
+| `PUT /admin/{scope}/members/{user_id}` | Super administrator | `{"membership":"manager"}`, `member` or `absent` → 204 |
+| `PUT /admin/{scope}/managers/{manager_id}/assignments` | Super administrator | `{"user_ids":["<uuid>"]}` replaces the complete set → 204 |
+| `GET /{scope}/members` | Super administrator or team manager | 200 with all members for a super administrator, or only the manager's assigned subjects. Each row has `user_id`, `email`, `is_manager`, `manager_id` and `access_role`. |
+| `PUT /{scope}/members/{user_id}/access` | Assigned manager | `{"role":"viewer"}`, `approver` or `none` → 204 |
+| `GET /me/access` | Authenticated caller | 200 with own memberships, application and team names and IDs, `is_manager` and `access_role` |
+| `POST /{scope}/check` | Authenticated caller | `{"permission":"payments:approve"}` or `payments:read` → 204 when granted, 403 otherwise |
+
+Names are trimmed and must contain 1–100 printable characters. Application
+names are unique globally and team names within an application. Invalid names,
+duplicate names and conflicting assignments return 422. Malformed UUIDs and
+unknown enum variants return 400. Missing authentication returns 401. A denied
+operation, including a mismatched application/team pair, returns 403.
+
+Only active accounts with the global `user` role can join a team. A manager can
+manage up to 100 distinct ordinary members in a team. Each member has at most
+one manager per team. Replacing the set retains grants for retained subjects
+and removes grants for omitted subjects. An empty list withdraws the entire
+delegation. Release a member before transferring them to another manager.
+Removal, switching membership type, account deactivation or a global role
+change away from `user` retires affected assignments. Restoring the old role
+or reactivating the account requires fresh enrollment in the team.
+
+A new assignment starts with `none`. A viewer can read and an approver can
+read and approve. Management alone grants no payment privileges. A check
+answers only for the caller at the time of the request. Payment execution,
+batch ownership and separation of duties belong to the resource service.
+These application IDs are independent of OAuth client registration. Run the
+[delegation walkthrough](scoped-access.http) with one super administrator
+and two invited users.
 
 ## Permissions
 
@@ -167,15 +212,17 @@ Grants live in the `role_permissions` table and are editable at runtime through
 |---|---|
 | `profile:read` | `GET /api/v1/me` |
 | `users:read` | `GET /api/v1/admin/users`, `GET /api/v1/admin/users/{id}` |
-| `users:write` | Issue and revoke invitations (admin only), `PATCH /api/v1/admin/users/{id}/role`, `PATCH /api/v1/admin/users/{id}/status` |
+| `users:write` | Issue and revoke invitations (admin or super admin), `PATCH /api/v1/admin/users/{id}/role`, `PATCH /api/v1/admin/users/{id}/status` |
 | `sessions:read` | `GET /api/v1/admin/users/{id}/sessions` |
 | `sessions:revoke` | `POST /api/v1/admin/users/{id}/revoke-sessions` |
 | `roles:read` | `GET /api/v1/admin/roles` |
 | `roles:write` | `PUT /api/v1/admin/roles/{role}/permissions` |
 
-One rail is enforced in code rather than in data: the `admin` role cannot be
-saved without `roles:write`, because removing it would leave no way to edit
-grants through the API again.
+Only a super administrator may assign the `admin` role or edit an admin
+account's role or active state. The global role editor preserves `roles:write`
+for admins. The API blocks assignment of `super_admin`, changes to its grants
+and role, account deactivation and administrative session revocation targeting
+a super administrator. Super administrators can sign themselves out.
 
 ## Errors
 

@@ -46,7 +46,7 @@ pub async fn update_role(
 ) -> ApiResult<Json<UserResponse>> {
     let user = state
         .admin
-        .set_role(caller.user_id, id, payload.role)
+        .set_role(caller.into(), id, payload.role)
         .await?;
 
     Ok(Json(user.into()))
@@ -60,7 +60,7 @@ pub async fn update_status(
 ) -> ApiResult<Json<UserResponse>> {
     let user = state
         .admin
-        .set_active(caller.user_id, id, payload.is_active)
+        .set_active(caller.into(), id, payload.is_active)
         .await?;
 
     Ok(Json(user.into()))

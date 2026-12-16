@@ -73,6 +73,11 @@ impl IntoResponse for ApiError {
                 ServiceError::TokenRevoked => {
                     (StatusCode::UNAUTHORIZED, "token_revoked", error.to_string())
                 }
+                ServiceError::AccessDenied => (
+                    StatusCode::FORBIDDEN,
+                    "permission_denied",
+                    error.to_string(),
+                ),
                 ServiceError::PermissionDenied(_) => (
                     StatusCode::FORBIDDEN,
                     "permission_denied",

@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::core::error::{ServiceError, ServiceResult};
 use crate::core::ports::{PermissionResolver, RefreshTokenRepository, UserRepository};
 use crate::core::services::auth_service::AuthService;
+use crate::domain::access::Actor;
 use crate::domain::permission::Permission;
 use crate::domain::session::{RefreshTokenRecord, RevocationReason};
 use crate::domain::user::{User, UserRole};
@@ -50,6 +51,30 @@ impl AdminService {
             .ok_or(ServiceError::UserNotFound(id))
     }
 
+    // Include the checked target role in the write so a concurrent promotion
+    // cannot be overwritten under the authority of an earlier decision.
+    async fn editable_role(
+        &self,
+        actor: Actor,
+        target_id: Uuid,
+        new_role: Option<UserRole>,
+    ) -> ServiceResult<UserRole> {
+        let target = self.get_user(target_id).await?;
+        if new_role == Some(UserRole::SuperAdmin) || target.role == UserRole::SuperAdmin {
+            return Err(ServiceError::AccessDenied);
+        }
+        let current = self.get_user(actor.id).await?;
+        if !current.is_active || current.role != actor.role {
+            return Err(ServiceError::AccessDenied);
+        }
+        if (new_role == Some(UserRole::Admin) || target.role == UserRole::Admin)
+            && current.role != UserRole::SuperAdmin
+        {
+            return Err(ServiceError::AccessDenied);
+        }
+        Ok(target.role)
+    }
+
     /// Move a user to a different role and retire their live tokens.
     ///
     /// Roles are copied into access-token claims, so an unrevoked token minted
@@ -58,11 +83,11 @@ impl AdminService {
     /// demote someone, so the sessions go with the change.
     pub async fn set_role(
         &self,
-        actor_id: Uuid,
+        actor: Actor,
         target_id: Uuid,
         role: UserRole,
     ) -> ServiceResult<User> {
-        if actor_id == target_id {
+        if actor.id == target_id {
             // Self-service role changes are refused so that an operator cannot
             // strand themselves outside the permission they need to undo it.
             return Err(ServiceError::Validation(
@@ -70,13 +95,13 @@ impl AdminService {
             ));
         }
 
-        self.get_user(target_id).await?;
-        let updated = self.users.update_role(target_id, role).await?;
+        let expected = self.editable_role(actor, target_id, Some(role)).await?;
+        let updated = self.users.update_role(target_id, expected, role).await?;
         self.auth
             .logout_all(target_id, RevocationReason::RoleChanged)
             .await?;
 
-        info!(%actor_id, %target_id, new_role = role.as_str(), "role changed");
+        info!(actor_id = %actor.id, %target_id, new_role = role.as_str(), "role changed");
         Ok(updated)
     }
 
@@ -84,18 +109,21 @@ impl AdminService {
     /// a disabled account that keeps a working token is not disabled.
     pub async fn set_active(
         &self,
-        actor_id: Uuid,
+        actor: Actor,
         target_id: Uuid,
         is_active: bool,
     ) -> ServiceResult<User> {
-        if actor_id == target_id && !is_active {
+        if actor.id == target_id && !is_active {
             return Err(ServiceError::Validation(
                 "an administrator cannot deactivate their own account".into(),
             ));
         }
 
-        self.get_user(target_id).await?;
-        let updated = self.users.update_active(target_id, is_active).await?;
+        let expected = self.editable_role(actor, target_id, None).await?;
+        let updated = self
+            .users
+            .update_active(target_id, expected, is_active)
+            .await?;
 
         if !is_active {
             self.auth
@@ -103,7 +131,7 @@ impl AdminService {
                 .await?;
         }
 
-        info!(%actor_id, %target_id, is_active, "account status changed");
+        info!(actor_id = %actor.id, %target_id, is_active, "account status changed");
         Ok(updated)
     }
 
@@ -113,7 +141,9 @@ impl AdminService {
     }
 
     pub async fn revoke_sessions(&self, actor_id: Uuid, target_id: Uuid) -> ServiceResult<()> {
-        self.get_user(target_id).await?;
+        if self.get_user(target_id).await?.role == UserRole::SuperAdmin {
+            return Err(ServiceError::AccessDenied);
+        }
         self.auth
             .logout_all(target_id, RevocationReason::AdminRevoked)
             .await?;
@@ -133,9 +163,9 @@ impl AdminService {
         role: UserRole,
         permissions: &[Permission],
     ) -> ServiceResult<()> {
-        // Without this rail, one call could remove the only permission that can
-        // put permissions back, and the grant table would be unreachable
-        // through the API from then on.
+        if role == UserRole::SuperAdmin {
+            return Err(ServiceError::AccessDenied);
+        }
         if role == UserRole::Admin && !permissions.contains(&Permission::RolesWrite) {
             return Err(ServiceError::Validation(
                 "the admin role must keep roles:write, otherwise no one can edit grants again"

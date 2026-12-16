@@ -7,13 +7,15 @@ HS256 access tokens for one configured audience, rotates opaque refresh tokens
 in PostgreSQL and checks endpoint permissions against globally assigned roles.
 Redis stores access-token deny entries, token versions and cached permissions.
 The default access-token lifetime is 15 minutes. The service has no OAuth
-authorization endpoint, client registry or application grants.
+authorization endpoint or OAuth client registry. Application and team grants
+are checked directly in PostgreSQL. See the [API](../API.md#application-and-team-access)
+for the implemented delegation contract.
 
 Active administrators with `users:write` issue address-bound invitations for
 ordinary accounts. The API returns the code once for manual delivery. PostgreSQL
 stores the digest, checks current issuer authority, and consumes the invitation
 in the account creation transaction. The remaining design extends this to
-verified delivery, scoped membership and delegated administration.
+verified delivery and membership assignment during enrollment.
 
 The target keeps Rust, PostgreSQL, Redis, Docker, JWT access tokens and Argon2id.
 PostgreSQL owns identity, client and authorization state. Redis accelerates
@@ -21,7 +23,22 @@ revocation, effective-permission checks and rate limits. Axum handles transport
 validation and errors. The core owns security decisions, and resource services
 enforce access at the requested object.
 
-## Enrollment and delegation
+## Current delegation boundary
+
+A newly bootstrapped `super_admin` manages applications, teams and assignments.
+The global `admin` role continues to manage invitations. Both roles are
+separate from a team manager, who has the global `user` role. The manager
+may set an application role for assigned members only. Each team write
+locks the team row before inspecting assignments. A replacement keeps
+existing grants for the intersection of both lists. The database cascades
+removals to grants, so an old JWT cannot recreate a withdrawn assignment.
+
+Global RBAC still applies independently to platform endpoints. Granting
+directory access to the global `user` role also grants directory access to
+every team manager and member. Keep that role limited to `profile:read`
+when directory visibility must follow team assignments.
+
+## Target enrollment and delegation
 
 Provision the first super administrator through an audited deployment operation.
 Existing super administrators invite subsequent administrators. An authorized

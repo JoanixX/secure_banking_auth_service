@@ -1,0 +1,72 @@
+# Implementation scaffolding
+
+## Existing file responsibilities
+
+The current checkout supplies the original prompt's Rust scaffolding. Keep its
+entry points while defining the next changes at the existing ports and adapters
+boundaries.
+
+| File under `backend/` | Responsibility and boundary |
+| --- | --- |
+| `src/domain/user.rs` | Identity, email normalization and global role. Excludes password hashes from serialized users. |
+| `src/domain/permission.rs` | Stable permission identifiers. Centralizes their vocabulary for guards and storage. |
+| `src/domain/session.rs` | Refresh credential records, validity and revocation reasons. Keeps lifecycle state independent of HTTP and Redis. |
+| `src/core/ports/mod.rs` | Repository, revocation and permission contracts. Allows rules to run against in-memory adapters. |
+| `src/core/services/auth_service.rs` | Registration, login, rotation and logout orchestration. Keeps credential policy out of handlers. |
+| `src/core/services/admin_service.rs` | Administrative operations and their domain invariants. Keeps role mutations away from transport details. |
+| `src/infra/security/hashing.rs` | Argon2id password operations. Isolates password-hashing parameters and error handling. |
+| `src/infra/security/token.rs` | JWT issuance and verification, plus refresh-token hashing. Centralizes cryptographic choices and claim validation. |
+| `src/infra/repo/user_repo.rs` | PostgreSQL identity persistence and row mapping. |
+| `src/infra/repo/refresh_token_repo.rs` | PostgreSQL refresh-family storage and atomic rotation. |
+| `src/infra/repo/permission_repo.rs` | Role-grant persistence and Redis permission caching. |
+| `src/infra/cache/revocation.rs` | Redis deny entries and token versions. Keeps cache errors visible to authorization. |
+| `src/infra/db/mod.rs` | Database pool and migration startup. |
+| `src/api/dtos/auth.rs` | Credential input validation and explicit auth responses. |
+| `src/api/dtos/admin.rs` | Administrative request validation and public response types. |
+| `src/api/extract.rs` | Shared validation and authenticated-context extraction. Provides one rejection boundary. |
+| `src/api/middleware/auth.rs` | Authenticates the request and checks revocation. |
+| `src/api/middleware/rbac.rs` | Enforces the route's required permission. |
+| `src/api/routes/auth.rs` | Maps public and authenticated auth routes to service calls. |
+| `src/api/routes/admin.rs` | Maps administrative routes to service calls. |
+| `src/api/routes/mod.rs` | Defines the public/protected route split and CORS policy. |
+| `src/config/mod.rs` | Validates deployment configuration. |
+| `src/utils/telemetry.rs` | Structured operational logging. |
+| `src/lib.rs` | Connects ports to concrete adapters and bootstraps the demo administrator. |
+| `src/main.rs` | Starts telemetry, applies migrations, checks services and serves HTTP. |
+| `migrations/0001_users.sql` | Users, password hashes and global role storage. |
+| `migrations/0002_refresh_tokens.sql` | Refresh families, token digests and lifecycle state. |
+| `migrations/0003_role_permissions.sql` | Role-permission mappings and initial grants. |
+
+## Proposed files and contracts
+
+The design files in this directory are the scaffolding for future changes.
+These paths describe planned file boundaries. No new endpoints are registered
+by this stage.
+
+| Proposed file under `backend/` | Responsibility and first acceptance check |
+| --- | --- |
+| `src/domain/invitation.rs` | Address-bound invitation lifecycle. Expired, consumed and withdrawn invitations cannot create grants. |
+| `src/domain/client.rs` | Client type, audience and allowed scopes. A request cannot exceed the registered grant policy. |
+| `src/domain/access_grant.rs` | Platform and application grants, memberships and delegated subject assignments. Identical roles in different applications cannot authorize across applications. |
+| `src/domain/incident.rs` | Incident state, eligibility and strict quorum. Validate empty, exact-25% and above-25% electorates. |
+| `src/core/services/enrollment_service.rs` | Invitation issuance and redemption within the caller's grant ceiling. Concurrent redemption succeeds once. |
+| `src/core/services/authorization_service.rs` | Client-bound code exchange and resource policy decisions. Validate PKCE, grants and object scope at the relevant boundary. |
+| `src/core/services/incident_service.rs` | Case escalation, quorum, suspension and recovery authorization. Concurrent votes cross the threshold once. |
+| `src/infra/repo/invitation_repo.rs` | Atomic redemption with membership persistence. Test rollback after a failed grant. |
+| `src/infra/repo/client_repo.rs` | Client registration and authorization-code persistence. Consume each code at most once. |
+| `src/infra/repo/access_grant_repo.rs` | Query current memberships and delegated grants. Test isolation between teams and applications. |
+| `src/infra/repo/incident_repo.rs` | Store cases, eligibility, votes and suspension decisions. Couple decisions to audit and outbox writes. |
+| `src/infra/repo/audit_repo.rs` | Append audit events and enqueue notifications transactionally. Record denial outcomes without logging credential material. |
+| `src/infra/notifications/email.rs` | Deliver approved templates from outbox entries. Retrying an event must not duplicate the intended notification. |
+| `src/infra/cache/rate_limit.rs` | Atomic per-account, source and client budgets. Test overlap, concurrency and unavailable Redis. |
+| `src/api/routes/enrollment.rs` | Expose invitation operations through authenticated admin routes and a limited redemption endpoint. |
+| `src/api/routes/oauth.rs` | Expose authorization, token and key-discovery endpoints when their contracts are ready. |
+| `src/api/routes/incidents.rs` | Expose reporting, voting and recovery actions with step-up authorization. |
+| `migrations/0004_identity_access.sql` | Add clients, codes, scoped grants, invitations and durable revocation versions. Require a compatibility and backfill review. |
+| `migrations/0005_incident_audit.sql` | Add incident, eligibility, vote, audit and outbox tables with uniqueness and referential constraints. |
+
+Add durable schema and repository contracts before wiring callers. Backfill
+versions and bound freshness before distributing verification or activating
+sensitive routes. Migrate the current demo accounts explicitly before
+disabling public registration. Enable enrollment, authorization and incident
+routes only after their corresponding end-to-end and failure-mode checks pass.

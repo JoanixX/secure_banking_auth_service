@@ -1,5 +1,8 @@
 # Architecture
 
+This page describes the runnable baseline. See the [identity design](design/identity.md)
+and [incident design](design/incidents.md) for proposed capabilities.
+
 ## Ports and adapters
 
 The crate is arranged so that dependencies point inward. `domain` holds
@@ -28,15 +31,11 @@ as assumed — and runs against real services in continuous integration.
 Access tokens are stateless JWTs with a fifteen-minute lifetime. Refresh tokens
 are opaque 32-byte random strings whose authoritative record lives in Postgres.
 
-The split exists because the two properties cannot be had in one token. A
-stateless token is cheap to verify — a signature check, no round trip — but
-cannot be withdrawn, because its holder cannot be made to forget it. A stateful
-token can be withdrawn at any moment but costs a lookup on every use. Running
-both puts the cheap check on the hot path and the revocable credential on the
-path that runs once every fifteen minutes.
-
-The alternative — one long-lived JWT — is what makes a leak unrecoverable: there
-is no lookup at which to say no.
+A JWT can be verified locally against its signature and claims. The middleware
+also checks Redis for revocation on each authenticated request. Refresh tokens
+are exchanged against PostgreSQL instead of being sent to resource endpoints.
+The two credentials therefore have separate lifetimes, exposure and
+revocation mechanisms.
 
 ## Where session state lives
 
@@ -52,10 +51,13 @@ as long as the token it denies, so the store's size is bounded by traffic in the
 access-token window and nothing has to sweep it. The equivalent table in
 Postgres would need a scheduled cleanup job to avoid growing without limit.
 
-Losing Redis loses no durable state — the worst case is a cache miss and a
-database read — but it does mean revocation cannot be checked, so the service
-refuses to start until Redis answers, and a lookup failure surfaces as a `500`
-rather than as "nothing is revoked".
+Redis-backed revocation is part of the security state in the baseline. A
+connection or query failure blocks authenticated requests and returns a
+`500`. A reachable Redis instance with missing keys can return no deny entry
+and version zero. PostgreSQL refresh-family records survive that loss, but
+the baseline does not rebuild access-token revocation state from them. Durable
+versions and explicit handling of unknown state are required for the proposed
+containment target.
 
 ## A counter, not a timestamp
 
@@ -101,7 +103,7 @@ with no way to hurry it.
 - **Rate limiting on sign-in.** Argon2id makes each guess expensive, but
   expensive is not the same as bounded. This belongs in front of the service or
   in a middleware layer and is currently absent.
-- **A permission cache invalidation channel.** The cache is invalidated by the
-  instance that performs the edit. Several instances behind a load balancer
-  would each keep their own copy for up to the TTL. A pub/sub invalidation would
-  close that, and is not built.
+- **Bounded permission propagation.** Instances use the same Redis keys when
+  they share a cache. A role edit deletes its key, but a concurrent cache fill
+  can repopulate it with stale data. A versioned design needs to prove freshness
+  under concurrent edits, eviction and failover.

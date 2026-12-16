@@ -1,0 +1,101 @@
+# VS Code REST Client. Use a super admin and two ordinary accounts.
+# Set the access tokens in the local process environment before launching
+# the client. Run these requests in sequence with fresh tokens.
+@host = http://localhost:3000/api/v1
+@owner = {{$processEnv SUPER_ADMIN_TOKEN}}
+@lead = {{$processEnv MANAGER_TOKEN}}
+@employee = {{$processEnv MEMBER_TOKEN}}
+
+### Identify the manager
+# @name managerProfile
+GET {{host}}/me
+Authorization: Bearer {{lead}}
+
+@manager = {{managerProfile.response.body.id}}
+
+### Identify the member
+# @name memberProfile
+GET {{host}}/me
+Authorization: Bearer {{employee}}
+
+@member = {{memberProfile.response.body.id}}
+
+### Create an application
+# @name application
+POST {{host}}/admin/applications
+Authorization: Bearer {{owner}}
+Content-Type: application/json
+
+{"name":"Finance-{{$guid}}"}
+
+@app = {{application.response.body.id}}
+
+### Create a team
+# @name team
+POST {{host}}/admin/applications/{{app}}/teams
+Authorization: Bearer {{owner}}
+Content-Type: application/json
+
+{"name":"Accounts payable"}
+
+@scope = applications/{{app}}/teams/{{team.response.body.id}}
+
+### Appoint a manager
+PUT {{host}}/admin/{{scope}}/members/{{manager}}
+Authorization: Bearer {{owner}}
+Content-Type: application/json
+
+{"membership":"manager"}
+
+### Enroll the employee
+PUT {{host}}/admin/{{scope}}/members/{{member}}
+Authorization: Bearer {{owner}}
+Content-Type: application/json
+
+{"membership":"member"}
+
+### Expect 403 before delegation
+PUT {{host}}/{{scope}}/members/{{member}}/access
+Authorization: Bearer {{lead}}
+Content-Type: application/json
+
+{"role":"approver"}
+
+### Assign the member
+PUT {{host}}/admin/{{scope}}/managers/{{manager}}/assignments
+Authorization: Bearer {{owner}}
+Content-Type: application/json
+
+{"user_ids":["{{member}}"]}
+
+### Expect the assigned member in the manager's roster
+GET {{host}}/{{scope}}/members
+Authorization: Bearer {{lead}}
+
+### Grant approval rights
+PUT {{host}}/{{scope}}/members/{{member}}/access
+Authorization: Bearer {{lead}}
+Content-Type: application/json
+
+{"role":"approver"}
+
+### Expect 204
+POST {{host}}/{{scope}}/check
+Authorization: Bearer {{employee}}
+Content-Type: application/json
+
+{"permission":"payments:approve"}
+
+### Withdraw the assignment
+PUT {{host}}/admin/{{scope}}/managers/{{manager}}/assignments
+Authorization: Bearer {{owner}}
+Content-Type: application/json
+
+{"user_ids":[]}
+
+### Expect 403 with the original member token
+POST {{host}}/{{scope}}/check
+Authorization: Bearer {{employee}}
+Content-Type: application/json
+
+{"permission":"payments:approve"}

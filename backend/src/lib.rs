@@ -30,6 +30,7 @@ use crate::infra::repo::permission_repo::CachedPermissionResolver;
 use crate::infra::repo::refresh_token_repo::PgRefreshTokenRepository;
 use crate::infra::repo::user_repo::PgUserRepository;
 use crate::infra::security::token::TokenService;
+use crate::infra::security::{login::LoginGuard, totp::TotpStore};
 
 /// Wire the adapters into the services and hand back the shared state.
 ///
@@ -43,6 +44,11 @@ pub fn build_state(config: Config, pool: sqlx::PgPool, redis: redis::Client) -> 
     let users = Arc::new(PgUserRepository::new(pool.clone()));
     let refresh_tokens = Arc::new(PgRefreshTokenRepository::new(pool.clone()));
     let revocations = Arc::new(RedisRevocationStore::new(redis.clone()));
+    let protection = Arc::new(LoginGuard::new(
+        redis.clone(),
+        &config.jwt_secret,
+        TotpStore::new(pool.clone(), &config.mfa_key),
+    ));
     let permissions = Arc::new(CachedPermissionResolver::new(
         pool,
         redis,
@@ -62,6 +68,7 @@ pub fn build_state(config: Config, pool: sqlx::PgPool, redis: redis::Client) -> 
         revocations.clone(),
         tokens.clone(),
         config.refresh_token_expiration_days,
+        protection,
     ));
 
     let admin = Arc::new(AdminService::new(

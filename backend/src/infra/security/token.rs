@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::domain::user::UserRole;
 
-/// Registered claims plus the two the service adds.
+/// Registered claims and session security context.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Claims {
     /// Subject: the user id.
@@ -39,6 +39,9 @@ pub struct Claims {
     /// invalidates every token that carries a lower one, which is how an
     /// unbounded number of live tokens is retired with a single write.
     pub ver: u64,
+    /// Legacy access tokens predate second-factor verification.
+    #[serde(default)]
+    pub mfa_verified: bool,
 }
 
 impl Claims {
@@ -107,6 +110,7 @@ impl TokenService {
         user_id: Uuid,
         role: UserRole,
         token_version: u64,
+        mfa_verified: bool,
     ) -> Result<(String, Claims)> {
         let now = Utc::now();
         let claims = Claims {
@@ -118,6 +122,7 @@ impl TokenService {
             exp: (now + self.access_ttl).timestamp(),
             jti: Uuid::new_v4().to_string(),
             ver: token_version,
+            mfa_verified,
         };
 
         let token = encode(&Header::new(Algorithm::HS256), &claims, &self.encoding_key)
@@ -198,7 +203,7 @@ mod tests {
         let service = service();
         let user_id = Uuid::new_v4();
         let (token, minted) = service
-            .issue_access_token(user_id, UserRole::Moderator, 0)
+            .issue_access_token(user_id, UserRole::Moderator, 0, false)
             .unwrap();
 
         let claims = service.verify_access_token(&token).unwrap();
@@ -215,10 +220,10 @@ mod tests {
         let service = service();
         let user_id = Uuid::new_v4();
         let (_, first) = service
-            .issue_access_token(user_id, UserRole::User, 0)
+            .issue_access_token(user_id, UserRole::User, 0, false)
             .unwrap();
         let (_, second) = service
-            .issue_access_token(user_id, UserRole::User, 0)
+            .issue_access_token(user_id, UserRole::User, 0, false)
             .unwrap();
         assert_ne!(first.jti, second.jti);
     }
@@ -232,7 +237,7 @@ mod tests {
             15,
         );
         let (token, _) = other
-            .issue_access_token(Uuid::new_v4(), UserRole::User, 0)
+            .issue_access_token(Uuid::new_v4(), UserRole::User, 0, false)
             .unwrap();
 
         assert!(service().verify_access_token(&token).is_err());
@@ -247,7 +252,7 @@ mod tests {
             15,
         );
         let (token, _) = foreign
-            .issue_access_token(Uuid::new_v4(), UserRole::User, 0)
+            .issue_access_token(Uuid::new_v4(), UserRole::User, 0, false)
             .unwrap();
 
         // Same secret, same issuer, different audience: sharing a signing key
@@ -264,7 +269,7 @@ mod tests {
             15,
         );
         let (token, _) = foreign
-            .issue_access_token(Uuid::new_v4(), UserRole::User, 0)
+            .issue_access_token(Uuid::new_v4(), UserRole::User, 0, false)
             .unwrap();
 
         assert!(service().verify_access_token(&token).is_err());
@@ -279,7 +284,7 @@ mod tests {
             -1,
         );
         let (token, _) = expired
-            .issue_access_token(Uuid::new_v4(), UserRole::User, 0)
+            .issue_access_token(Uuid::new_v4(), UserRole::User, 0, false)
             .unwrap();
 
         assert!(service().verify_access_token(&token).is_err());

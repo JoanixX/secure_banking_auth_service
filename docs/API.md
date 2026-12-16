@@ -24,7 +24,7 @@ See also [application and team access](#application-and-team-access).
 | POST | `/api/v1/admin/invitations` | admin or super admin bearer | `users:write` | `{"email"}` | `201` [Invitation](#invitation) | `403` `permission_denied`, `409` `email_already_registered`, `422` `validation_failed` |
 | POST | `/api/v1/admin/invitations/{id}/revoke` | admin or super admin bearer | `users:write` | — | `204` no body | `400` `invalid_invitation`, `403` `permission_denied` |
 | POST | `/api/v1/auth/register` | invitation | — | `{"email","password","invitation_token"}` | `201` [User](#user) | `400` `invalid_invitation` or `bad_request`, `422` `validation_failed` |
-| POST | `/api/v1/auth/login` | none | — | `{"email","password"}` | `200` [Tokens](#tokens) | `401` `invalid_credentials`, `403` `account_deactivated`, `422` `validation_failed` |
+| POST | `/api/v1/auth/login` | none | — | `{"email","password","totp"?}` | `200` [Tokens](#tokens) | [Login errors](#administrator-login), `403` `account_deactivated`, `422` `validation_failed` |
 | POST | `/api/v1/auth/refresh` | none | — | `{"refresh_token"}` | `200` [Tokens](#tokens) | `401` `invalid_refresh_token`, `401` `refresh_token_reuse_detected`, `403` `account_deactivated` |
 | POST | `/api/v1/auth/logout` | bearer | — | `{"refresh_token"?}` | `204` no body | `401` `unauthenticated`, `401` `token_revoked` |
 | POST | `/api/v1/auth/logout-all` | bearer | — | — | `204` no body | `401` `unauthenticated`, `401` `token_revoked` |
@@ -59,6 +59,24 @@ expected shape, or `500` `internal_error`.
 | `new_password` | At least 8 characters. |
 | `role` | Role edits accept `admin`, `moderator`, `user`. Responses can also contain `super_admin`. |
 | `permissions[]` | Each entry must be one of the seven permission names below. An unrecognized name is rejected rather than dropped. |
+
+## Administrator login
+
+`POST /api/v1/auth/login` accepts `email` and `password`. Include `totp`
+as a six-character decimal string for `admin` and `super_admin` accounts.
+Preserve leading zeros. Send only the current code, never the setup key.
+The service checks the password and account status before returning any
+setup or factor challenge. See [operator enrollment](../README.md#enroll-an-administrator).
+
+On success the response includes `Cache-Control: no-store` and the usual
+token pair. The access token includes `mfa_verified`. A refresh inherits
+the original sign-in proof. Administrator tokens and refresh chains without
+that proof are rejected. A step can succeed once, including at enrollment.
+
+All valid login requests spend capacity including wrong passwords, missing
+codes and successful attempts. Allow five requests per normalized address
+and thirty per socket IP in separate 60-second windows. On `429`, wait at
+least the `Retry-After` seconds before submitting a fresh code.
 
 ## Response shapes
 
@@ -237,7 +255,11 @@ Every failure uses one shape. `error` is a stable code a client may branch on;
 |---|---|---|
 | `bad_request` | 400 | The body is not JSON of the expected shape. |
 | `unauthenticated` | 401 | No token, a malformed `Authorization` header, or a token that failed signature, expiry, issuer or audience checks. |
-| `invalid_credentials` | 401 | Wrong password, or no account with that address. The two are deliberately indistinguishable. |
+| `invalid_credentials` | 401 | Unknown account, wrong password, invalid or reused authenticator code. |
+| `mfa_setup_required` | 401 | No active factor or unexpired setup. Contact the provisioning operator. |
+| `mfa_required` | 401 | Submit a fresh authenticator code with the credentials. |
+| `login_throttled` | 429 | Login budget exhausted. Read `Retry-After`. |
+| `login_unavailable` | 503 | Limiter unavailable or login hash capacity exhausted. Back off before retrying. |
 | `invalid_refresh_token` | 401 | The refresh token is unknown, revoked, or expired. |
 | `refresh_token_reuse_detected` | 401 | A refresh token was presented twice. The whole chain has been revoked and a fresh sign-in is required. |
 | `token_revoked` | 401 | The access token was withdrawn — by a sign-out, a password change, a role change, a deactivation, or a detected theft. |

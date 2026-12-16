@@ -15,6 +15,18 @@ pub enum ServiceError {
     #[error("invalid credentials")]
     InvalidCredentials,
 
+    #[error("administrator authenticator setup required")]
+    MfaSetupRequired,
+
+    #[error("authenticator code required")]
+    MfaRequired,
+
+    #[error("too many sign-in attempts")]
+    LoginThrottled(u64),
+
+    #[error("sign-in temporarily unavailable")]
+    LoginUnavailable,
+
     #[error("account is deactivated")]
     AccountDeactivated,
 

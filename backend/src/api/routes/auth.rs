@@ -1,7 +1,8 @@
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{header, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use uuid::Uuid;
 
 use crate::api::dtos::auth::{
@@ -49,11 +50,27 @@ pub async fn register(
 
 pub async fn login(
     State(state): State<AppState>,
+    peer: Option<ConnectInfo<SocketAddr>>,
     ValidatedJson(payload): ValidatedJson<LoginRequest>,
-) -> ApiResult<Json<TokenResponse>> {
-    let issued = state.auth.login(&payload.email, &payload.password).await?;
+) -> ApiResult<impl IntoResponse> {
+    // Embedded routers without connection metadata share a single bucket.
+    let ip = peer
+        .map(|addr| addr.0.ip())
+        .unwrap_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED));
+    let issued = state
+        .auth
+        .login(
+            &payload.email,
+            &payload.password,
+            payload.totp.as_deref(),
+            ip,
+        )
+        .await?;
 
-    Ok(Json(issued.into()))
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(TokenResponse::from(issued)),
+    ))
 }
 
 pub async fn refresh(

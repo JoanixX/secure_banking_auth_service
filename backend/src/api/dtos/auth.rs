@@ -6,8 +6,19 @@ use validator::Validate;
 use crate::core::services::auth_service::{IssuedTokens, MIN_PASSWORD_LENGTH};
 use crate::domain::user::{User, UserRole};
 
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct InviteRequest {
+    #[validate(email, length(max = 254))]
+    pub email: String,
+}
+
+#[derive(Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct RegisterRequest {
+    #[validate(length(equal = 64))]
+    pub invitation_token: String,
+
     #[validate(email(message = "must be a valid email address"))]
     pub email: String,
 

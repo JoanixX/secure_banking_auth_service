@@ -18,13 +18,15 @@ impl PgRefreshTokenRepository {
     }
 }
 
-const COLUMNS: &str = "id, user_id, family_id, token_hash, issued_at, expires_at, used_at, \
+const COLUMNS: &str =
+    "id, user_id, family_id, mfa_verified, token_hash, issued_at, expires_at, used_at, \
                        revoked_at, revoked_reason, replaced_by";
 
 fn map_record(row: &PgRow) -> ServiceResult<RefreshTokenRecord> {
     Ok(RefreshTokenRecord {
         id: row.try_get("id").map_err(to_internal)?,
         user_id: row.try_get("user_id").map_err(to_internal)?,
+        mfa_verified: row.try_get("mfa_verified").map_err(to_internal)?,
         family_id: row.try_get("family_id").map_err(to_internal)?,
         token_hash: row.try_get("token_hash").map_err(to_internal)?,
         issued_at: row.try_get("issued_at").map_err(to_internal)?,
@@ -45,12 +47,13 @@ impl RefreshTokenRepository for PgRefreshTokenRepository {
     async fn insert(&self, record: &RefreshTokenRecord) -> ServiceResult<()> {
         sqlx::query(
             "INSERT INTO refresh_tokens
-                 (id, user_id, family_id, token_hash, issued_at, expires_at)
-             VALUES ($1, $2, $3, $4, $5, $6)",
+                 (id, user_id, family_id, mfa_verified, token_hash, issued_at, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(record.id)
         .bind(record.user_id)
         .bind(record.family_id)
+        .bind(record.mfa_verified)
         .bind(&record.token_hash)
         .bind(record.issued_at)
         .bind(record.expires_at)
@@ -105,12 +108,13 @@ impl RefreshTokenRepository for PgRefreshTokenRepository {
 
         sqlx::query(
             "INSERT INTO refresh_tokens
-                 (id, user_id, family_id, token_hash, issued_at, expires_at)
-             VALUES ($1, $2, $3, $4, $5, $6)",
+                 (id, user_id, family_id, mfa_verified, token_hash, issued_at, expires_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(successor.id)
         .bind(successor.user_id)
         .bind(successor.family_id)
+        .bind(successor.mfa_verified)
         .bind(&successor.token_hash)
         .bind(successor.issued_at)
         .bind(successor.expires_at)

@@ -96,6 +96,7 @@ fn refresh_record(user_id: Uuid, family_id: Uuid, token_hash: &str) -> RefreshTo
         id: Uuid::new_v4(),
         user_id,
         family_id,
+        mfa_verified: false,
         token_hash: token_hash.to_owned(),
         issued_at: now,
         expires_at: now + Duration::days(7),
@@ -375,6 +376,11 @@ async fn the_full_stack_signs_a_user_in_against_real_services() {
     };
 
     // The same services the process builds at startup, over real adapters.
+    let guard = infra::security::login::LoginGuard::new(
+        redis.clone(),
+        support::JWT_SECRET,
+        infra::security::totp::TotpStore::new(pool.clone(), &[7; 32]),
+    );
     let users = Arc::new(PgUserRepository::new(pool.clone()));
     let refresh_tokens = Arc::new(PgRefreshTokenRepository::new(pool));
     let revocations = Arc::new(RedisRevocationStore::new(redis));
@@ -400,6 +406,7 @@ async fn the_full_stack_signs_a_user_in_against_real_services() {
         revocations.clone(),
         tokens.clone(),
         7,
+        Arc::new(guard),
     );
 
     let email = unique_email("full-stack");
@@ -412,7 +419,15 @@ async fn the_full_stack_signs_a_user_in_against_real_services() {
     .await
     .unwrap();
 
-    let issued = auth.login(&email, "correct-horse-battery").await.unwrap();
+    let issued = auth
+        .login(
+            &email,
+            "correct-horse-battery",
+            None,
+            "127.0.0.1".parse().unwrap(),
+        )
+        .await
+        .unwrap();
     let claims = tokens.verify_access_token(&issued.access_token).unwrap();
     assert_eq!(claims.role, UserRole::User);
 

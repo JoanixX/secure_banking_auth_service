@@ -55,7 +55,7 @@ impl Claims {
     }
 }
 
-/// An opaque refresh token: the value handed to the client, and the digest kept
+/// An opaque credential: the value handed to the client, and the digest kept
 /// on the server. The raw value is never stored.
 pub struct OpaqueToken {
     pub raw: String,
@@ -140,13 +140,31 @@ impl TokenService {
     /// leaked signing key, and it means nothing without the server row it
     /// points at.
     pub fn issue_refresh_token(&self) -> OpaqueToken {
+        Self::issue_opaque_token(hash_refresh_token)
+    }
+
+    pub fn issue_invitation_token(&self) -> OpaqueToken {
+        Self::issue_opaque_token(hash_invitation_token)
+    }
+
+    fn issue_opaque_token(digest: fn(&str) -> String) -> OpaqueToken {
         let mut bytes = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut bytes);
         let raw = hex::encode(bytes);
-        let hash = hash_refresh_token(&raw);
+        let hash = digest(&raw);
 
         OpaqueToken { raw, hash }
     }
+}
+
+/// Keep invitation digests in a separate namespace from session credentials.
+pub fn hash_invitation_token(raw: &str) -> String {
+    hex::encode(
+        Sha256::new()
+            .chain_update(b"invitation:")
+            .chain_update(raw)
+            .finalize(),
+    )
 }
 
 /// Digest a refresh token for storage and lookup.

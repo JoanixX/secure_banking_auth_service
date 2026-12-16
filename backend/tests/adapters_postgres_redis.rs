@@ -370,6 +370,14 @@ async fn the_full_stack_signs_a_user_in_against_real_services() {
             15,
         ),
     );
+    let issuer = users
+        .create(&User::new(
+            unique_email("issuer"),
+            String::new(),
+            UserRole::Admin,
+        ))
+        .await
+        .unwrap();
     let auth = secure_auth_service::core::services::auth_service::AuthService::new(
         users,
         refresh_tokens,
@@ -379,9 +387,14 @@ async fn the_full_stack_signs_a_user_in_against_real_services() {
     );
 
     let email = unique_email("full-stack");
-    auth.register(&email, "correct-horse-battery")
-        .await
-        .unwrap();
+    let invitation = auth.invite(issuer.id, &email).await.unwrap();
+    auth.register(
+        &email,
+        "correct-horse-battery",
+        &invitation.invitation_token,
+    )
+    .await
+    .unwrap();
 
     let issued = auth.login(&email, "correct-horse-battery").await.unwrap();
     let claims = tokens.verify_access_token(&issued.access_token).unwrap();
@@ -400,4 +413,110 @@ async fn the_full_stack_signs_a_user_in_against_real_services() {
 
     let user_id = claims.user_id().unwrap();
     assert!(revocations.token_version(user_id).await.unwrap() >= 1);
+}
+
+#[tokio::test]
+async fn invitation_redemption_is_atomic_even_with_concurrent_requests() {
+    use secure_auth_service::domain::invitation::Invitation;
+
+    let Some(pool) = postgres().await else { return };
+    let repo = PgUserRepository::new(pool.clone());
+    let actor = repo
+        .create(&User::new(
+            unique_email("issuer"),
+            String::new(),
+            UserRole::Admin,
+        ))
+        .await
+        .unwrap();
+    let invitation = Invitation {
+        id: Uuid::new_v4(),
+        email: unique_email("invited"),
+        issued_by: actor.id,
+        token_hash: Uuid::new_v4().to_string(),
+        expires_at: Utc::now() + Duration::hours(1),
+    };
+    repo.issue_invitation(&invitation).await.unwrap();
+    let mut user = User::new(invitation.email.clone(), String::new(), UserRole::User);
+    // Force the insert to fail after the invitation row has been claimed.
+    user.id = actor.id;
+    assert!(repo
+        .create_invited(&user, &invitation.token_hash)
+        .await
+        .is_err());
+    repo.check_invitation(&user.email, &invitation.token_hash)
+        .await
+        .unwrap();
+
+    user.id = Uuid::new_v4();
+    let mut other = user.clone();
+    other.id = Uuid::new_v4();
+    let (first, second) = tokio::join!(
+        repo.create_invited(&user, &invitation.token_hash),
+        repo.create_invited(&other, &invitation.token_hash)
+    );
+    assert!(matches!(
+        (first, second),
+        (Ok(_), Err(ServiceError::InvalidInvitation))
+            | (Err(ServiceError::InvalidInvitation), Ok(_))
+    ));
+    assert!(matches!(
+        repo.issue_invitation(&invitation).await,
+        Err(ServiceError::EmailAlreadyRegistered)
+    ));
+}
+
+#[tokio::test]
+async fn invitations_require_a_live_issuer_and_an_unexpired_current_digest() {
+    use secure_auth_service::domain::invitation::Invitation;
+
+    let Some(pool) = postgres().await else { return };
+    let repo = PgUserRepository::new(pool);
+    let actor = repo
+        .create(&User::new(
+            unique_email("issuer"),
+            String::new(),
+            UserRole::Admin,
+        ))
+        .await
+        .unwrap();
+    let user = User::new(unique_email("recipient"), String::new(), UserRole::User);
+    let mut invitation = Invitation {
+        id: Uuid::new_v4(),
+        email: user.email.clone(),
+        issued_by: actor.id,
+        token_hash: Uuid::new_v4().to_string(),
+        expires_at: Utc::now() - Duration::minutes(1),
+    };
+    repo.issue_invitation(&invitation).await.unwrap();
+    assert!(matches!(
+        repo.create_invited(&user, &invitation.token_hash).await,
+        Err(ServiceError::InvalidInvitation)
+    ));
+    invitation.expires_at = Utc::now() + Duration::hours(1);
+    invitation.id = Uuid::new_v4();
+    invitation.token_hash = Uuid::new_v4().to_string();
+    repo.issue_invitation(&invitation).await.unwrap();
+    repo.revoke_invitation(invitation.id, actor.id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.create_invited(&user, &invitation.token_hash).await,
+        Err(ServiceError::InvalidInvitation)
+    ));
+    invitation.id = Uuid::new_v4();
+    invitation.token_hash = Uuid::new_v4().to_string();
+    repo.issue_invitation(&invitation).await.unwrap();
+    repo.update_role(actor.id, UserRole::Moderator)
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.create_invited(&user, &invitation.token_hash).await,
+        Err(ServiceError::InvalidInvitation)
+    ));
+    assert!(matches!(
+        repo.issue_invitation(&invitation).await,
+        Err(ServiceError::PermissionDenied(_))
+    ));
+    assert!(repo.find_by_email(&user.email).await.unwrap().is_none());
 }

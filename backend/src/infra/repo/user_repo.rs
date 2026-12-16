@@ -8,6 +8,8 @@ use uuid::Uuid;
 
 use crate::core::error::{ServiceError, ServiceResult};
 use crate::core::ports::UserRepository;
+use crate::domain::invitation::Invitation;
+use crate::domain::permission::Permission;
 use crate::domain::user::{User, UserRole};
 
 /// Postgres adapter for [`UserRepository`].
@@ -46,34 +48,145 @@ fn to_internal(error: sqlx::Error) -> ServiceError {
     ServiceError::Internal(anyhow::Error::new(error))
 }
 
+// Check live authority inside the transaction, including at redemption.
+// A cached grant or a previously issued JWT cannot override a demotion.
+async fn require_issuer(tx: &mut sqlx::PgConnection, actor: Uuid) -> ServiceResult<()> {
+    sqlx::query(
+        "SELECT 1 FROM users u JOIN role_permissions p ON p.role = u.role
+         WHERE u.id = $1 AND u.is_active AND u.role = 'admin'
+           AND p.permission = 'users:write' FOR SHARE OF u, p",
+    )
+    .bind(actor)
+    .fetch_optional(tx)
+    .await
+    .map_err(to_internal)?
+    .ok_or(ServiceError::PermissionDenied(Permission::UsersWrite))?;
+    Ok(())
+}
+
+async fn insert_user(executor: impl sqlx::PgExecutor<'_>, user: &User) -> ServiceResult<User> {
+    let row = sqlx::query(&format!(
+        "INSERT INTO users (id, email, password_hash, role, is_active, created_at, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7)
+         RETURNING {COLUMNS}"
+    ))
+    .bind(user.id)
+    .bind(&user.email)
+    .bind(&user.password_hash)
+    .bind(user.role.as_str())
+    .bind(user.is_active)
+    .bind(user.created_at)
+    .bind(user.updated_at)
+    .fetch_one(executor)
+    .await
+    .map_err(|error| match &error {
+        // The unique index is the authority on whether an address is taken.
+        // Checking first and inserting second would leave a race between the
+        // two statements; letting the constraint decide closes it.
+        sqlx::Error::Database(db) if db.constraint() == Some("users_email_key") => {
+            ServiceError::EmailAlreadyRegistered
+        }
+        _ => to_internal(error),
+    })?;
+
+    map_user(&row)
+}
+
 #[async_trait]
 impl UserRepository for PgUserRepository {
     async fn create(&self, user: &User) -> ServiceResult<User> {
-        let row = sqlx::query(&format!(
-            "INSERT INTO users (id, email, password_hash, role, is_active, created_at, updated_at)
-             VALUES ($1, $2, $3, $4, $5, $6, $7)
-             RETURNING {COLUMNS}"
-        ))
-        .bind(user.id)
-        .bind(&user.email)
-        .bind(&user.password_hash)
-        .bind(user.role.as_str())
-        .bind(user.is_active)
-        .bind(user.created_at)
-        .bind(user.updated_at)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(|error| match &error {
-            // The unique index is the authority on whether an address is taken.
-            // Checking first and inserting second would leave a race between the
-            // two statements; letting the constraint decide closes it.
-            sqlx::Error::Database(db) if db.constraint().is_some() => {
-                ServiceError::EmailAlreadyRegistered
-            }
-            _ => to_internal(error),
-        })?;
+        insert_user(&self.pool, user).await
+    }
 
-        map_user(&row)
+    async fn issue_invitation(&self, invitation: &Invitation) -> ServiceResult<()> {
+        let mut tx = self.pool.begin().await.map_err(to_internal)?;
+        require_issuer(&mut tx, invitation.issued_by).await?;
+        sqlx::query(
+            "INSERT INTO invitations (id, email, token_hash, issued_by, expires_at)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (email) DO UPDATE
+             SET id = EXCLUDED.id, token_hash = EXCLUDED.token_hash,
+                 issued_by = EXCLUDED.issued_by, issued_at = clock_timestamp(),
+                 expires_at = EXCLUDED.expires_at, revoked_at = NULL, revoked_by = NULL
+             WHERE invitations.consumed_at IS NULL",
+        )
+        .bind(invitation.id)
+        .bind(&invitation.email)
+        .bind(&invitation.token_hash)
+        .bind(invitation.issued_by)
+        .bind(invitation.expires_at)
+        .execute(&mut *tx)
+        .await
+        .map_err(to_internal)?;
+
+        // Check after acquiring the invitation row so concurrent redemption
+        // cannot leave a fresh invitation pointing to an existing account.
+        let taken: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM users WHERE email = $1)")
+            .bind(&invitation.email)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(to_internal)?;
+        if taken {
+            return Err(ServiceError::EmailAlreadyRegistered);
+        }
+        tx.commit().await.map_err(to_internal)
+    }
+
+    async fn revoke_invitation(&self, id: Uuid, actor: Uuid) -> ServiceResult<()> {
+        let mut tx = self.pool.begin().await.map_err(to_internal)?;
+        require_issuer(&mut tx, actor).await?;
+        let result = sqlx::query(
+            "UPDATE invitations SET revoked_at = clock_timestamp(), revoked_by = $2
+             WHERE id = $1 AND consumed_at IS NULL AND revoked_at IS NULL",
+        )
+        .bind(id)
+        .bind(actor)
+        .execute(&mut *tx)
+        .await
+        .map_err(to_internal)?;
+        if result.rows_affected() == 0 {
+            return Err(ServiceError::InvalidInvitation);
+        }
+        tx.commit().await.map_err(to_internal)
+    }
+
+    async fn check_invitation(&self, email: &str, token_hash: &str) -> ServiceResult<()> {
+        sqlx::query(
+            "SELECT 1 FROM invitations WHERE email = $1 AND token_hash = $2
+             AND consumed_at IS NULL AND revoked_at IS NULL AND expires_at > clock_timestamp()",
+        )
+        .bind(email)
+        .bind(token_hash)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(to_internal)?
+        .ok_or(ServiceError::InvalidInvitation)?;
+        Ok(())
+    }
+
+    async fn create_invited(&self, user: &User, token_hash: &str) -> ServiceResult<User> {
+        let mut tx = self.pool.begin().await.map_err(to_internal)?;
+        let issuer: Uuid = sqlx::query_scalar(
+            "UPDATE invitations SET consumed_at = clock_timestamp()
+             WHERE email = $1 AND token_hash = $2 AND consumed_at IS NULL
+               AND revoked_at IS NULL AND expires_at > clock_timestamp()
+             RETURNING issued_by",
+        )
+        .bind(&user.email)
+        .bind(token_hash)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(to_internal)?
+        .ok_or(ServiceError::InvalidInvitation)?;
+        require_issuer(&mut tx, issuer)
+            .await
+            .map_err(|err| match err {
+                ServiceError::PermissionDenied(_) => ServiceError::InvalidInvitation,
+                other => other,
+            })?;
+        let created = insert_user(&mut *tx, user).await?;
+        tx.commit().await.map_err(to_internal)?;
+        Ok(created)
     }
 
     async fn find_by_email(&self, email: &str) -> ServiceResult<Option<User>> {

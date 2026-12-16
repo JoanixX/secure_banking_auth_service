@@ -1,15 +1,39 @@
 use axum::extract::State;
-use axum::http::StatusCode;
+use axum::http::{header, StatusCode};
+use axum::response::IntoResponse;
 use axum::Json;
+use uuid::Uuid;
 
 use crate::api::dtos::auth::{
-    ChangePasswordRequest, LoginRequest, LogoutRequest, ProfileResponse, RefreshRequest,
-    RegisterRequest, TokenResponse, UserResponse,
+    ChangePasswordRequest, InviteRequest, LoginRequest, LogoutRequest, ProfileResponse,
+    RefreshRequest, RegisterRequest, TokenResponse, UserResponse,
 };
 use crate::api::error::ApiResult;
-use crate::api::extract::{AuthenticatedUser, ValidatedJson};
+use crate::api::extract::{ApiPath, AuthenticatedUser, ValidatedJson};
 use crate::api::state::AppState;
 use crate::domain::session::RevocationReason;
+
+pub async fn invite(
+    State(state): State<AppState>,
+    caller: AuthenticatedUser,
+    ValidatedJson(payload): ValidatedJson<InviteRequest>,
+) -> ApiResult<impl IntoResponse> {
+    let invitation = state.auth.invite(caller.user_id, &payload.email).await?;
+    Ok((
+        StatusCode::CREATED,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(invitation),
+    ))
+}
+
+pub async fn revoke_invitation(
+    State(state): State<AppState>,
+    caller: AuthenticatedUser,
+    ApiPath(id): ApiPath<Uuid>,
+) -> ApiResult<StatusCode> {
+    state.auth.revoke_invitation(caller.user_id, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
 
 pub async fn register(
     State(state): State<AppState>,
@@ -17,7 +41,7 @@ pub async fn register(
 ) -> ApiResult<(StatusCode, Json<UserResponse>)> {
     let user = state
         .auth
-        .register(&payload.email, &payload.password)
+        .register(&payload.email, &payload.password, &payload.invitation_token)
         .await?;
 
     Ok((StatusCode::CREATED, Json(user.into())))

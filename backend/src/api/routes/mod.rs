@@ -116,6 +116,7 @@ fn cors_layer(state: &AppState) -> CorsLayer {
             Method::PUT,
             Method::OPTIONS,
         ])
+        .expose_headers([header::RETRY_AFTER])
         .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE]);
 
     let configured = state.config.cors_allowed_origins.trim();

@@ -27,6 +27,9 @@ pub enum ServiceError {
     #[error("access token has been revoked")]
     TokenRevoked,
 
+    #[error("access denied for this operation")]
+    AccessDenied,
+
     #[error("missing permission: {0}")]
     PermissionDenied(Permission),
 

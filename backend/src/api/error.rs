@@ -34,6 +34,7 @@ impl From<ServiceError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        let mut retry_after = None;
         let (status, code, message) = match self {
             ApiError::Unauthenticated(message) => {
                 (StatusCode::UNAUTHORIZED, "unauthenticated", message)
@@ -53,6 +54,27 @@ impl IntoResponse for ApiError {
                 ServiceError::InvalidCredentials => (
                     StatusCode::UNAUTHORIZED,
                     "invalid_credentials",
+                    error.to_string(),
+                ),
+                ServiceError::MfaSetupRequired => (
+                    StatusCode::UNAUTHORIZED,
+                    "mfa_setup_required",
+                    error.to_string(),
+                ),
+                ServiceError::MfaRequired => {
+                    (StatusCode::UNAUTHORIZED, "mfa_required", error.to_string())
+                }
+                ServiceError::LoginThrottled(seconds) => {
+                    retry_after = Some(seconds);
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        "login_throttled",
+                        error.to_string(),
+                    )
+                }
+                ServiceError::LoginUnavailable => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "login_unavailable",
                     error.to_string(),
                 ),
                 ServiceError::AccountDeactivated => (
@@ -104,14 +126,20 @@ impl IntoResponse for ApiError {
             },
         };
 
-        (
+        let mut response = (
             status,
             Json(ErrorBody {
                 error: code,
                 message,
             }),
         )
-            .into_response()
+            .into_response();
+        if let Some(seconds) = retry_after {
+            response
+                .headers_mut()
+                .insert(axum::http::header::RETRY_AFTER, seconds.into());
+        }
+        response
     }
 }
 

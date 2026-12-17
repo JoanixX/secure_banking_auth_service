@@ -43,7 +43,7 @@ impl PgAccessRepository {
 
     async fn begin(&self, actor: Actor) -> ServiceResult<Transaction<'_, Postgres>> {
         let mut tx = self.pool.begin().await.map_err(database_error)?;
-        sqlx::query("SELECT id FROM users WHERE id = $1 AND role = $2 AND is_active FOR SHARE")
+        sqlx::query("SELECT id FROM users WHERE id = $1 AND role = $2 AND is_active AND NOT incident_blocked FOR SHARE")
             .bind(actor.id)
             .bind(actor.role.as_str())
             .fetch_optional(&mut *tx)
@@ -154,7 +154,7 @@ impl AccessRepository for PgAccessRepository {
         let manager = membership == Membership::Manager;
         if membership != Membership::Absent {
             sqlx::query(
-                "SELECT id FROM users WHERE id = $1 AND role = 'user' AND is_active FOR SHARE",
+                "SELECT id FROM users WHERE id = $1 AND role = 'user' AND is_active AND NOT incident_blocked FOR SHARE",
             )
             .bind(user)
             .fetch_optional(&mut *tx)
@@ -202,7 +202,7 @@ impl AccessRepository for PgAccessRepository {
         let mut tx = self.lock_team(actor, scope).await?;
         let valid = sqlx::query_scalar::<_, Uuid>(
             "SELECT m.user_id FROM team_members m JOIN users u ON u.id = m.user_id
-             WHERE m.team_id = $1 AND u.is_active AND u.role = 'user'
+             WHERE m.team_id = $1 AND u.is_active AND NOT u.incident_blocked AND u.role = 'user'
                AND ((m.user_id = $2 AND m.is_manager) OR (m.user_id = ANY($3) AND NOT m.is_manager))
              ORDER BY m.user_id FOR SHARE OF u",
         )
@@ -258,7 +258,7 @@ impl AccessRepository for PgAccessRepository {
              WHERE a.team_id = $1 AND a.manager_id = $2 AND a.subject_id = $3
                AND manager.team_id = a.team_id AND manager.user_id = a.manager_id AND manager.is_manager
                AND subject.team_id = a.team_id AND subject.user_id = a.subject_id AND NOT subject.is_manager
-               AND u.id = a.subject_id AND u.is_active AND u.role = 'user'",
+               AND u.id = a.subject_id AND u.is_active AND NOT u.incident_blocked AND u.role = 'user'",
         )
         .bind(scope.team_id)
         .bind(actor.id)
@@ -327,7 +327,7 @@ impl AccessRepository for PgAccessRepository {
              JOIN applications app ON app.id = t.application_id
              JOIN users u ON u.id = m.user_id
              LEFT JOIN team_assignments a ON a.team_id = t.id AND a.subject_id = m.user_id
-             WHERE m.user_id = $1 AND u.is_active AND u.role = $2
+             WHERE m.user_id = $1 AND u.is_active AND NOT u.incident_blocked AND u.role = $2
                AND ($3::uuid IS NULL OR (app.id = $3 AND t.id = $4))
              ORDER BY app.name, t.name",
         )

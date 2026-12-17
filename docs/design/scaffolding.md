@@ -46,6 +46,15 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | `migrations/0005_scoped_access.sql` | Super administrator grants, applications, teams and cascading assignment removal. |
 | `migrations/0006_admin_mfa.sql` | Stores encrypted factors and records second-factor proof on refresh chains. |
 | `tests/login_security.rs` | Verifies enrollment, replay, rotation, login budgets and dependency failures. |
+| `src/domain/incident.rs` | Case summary, decision vocabulary and strict threshold. |
+| `src/core/ports/incidents.rs` | Incident reporting, review and recovery contract. |
+| `src/infra/repo/incident_repo.rs` | Locks cases and memberships, checks authority and commits recovery or suspension with audit evidence. |
+| `src/infra/incident_worker.rs` | Advances deadlines and delivers leased outbox items to Mailpit. |
+| `src/api/routes/incidents.rs` | Requires fresh credentials and handles no-store recovery responses. |
+| `src/showcase.rs` | Limits the public runner to fixed scripts and removes synthetic accounts. |
+| `migrations/0007_incidents.sql` | Adds incident state, durable epochs, electorate, audit triggers and outbox. |
+| `migrations/0008_incident_notifications.sql` | Queues notices and opens scoped review on family replay. |
+| `tests/incidents.rs` | Checks voting, recovery, manager review, cross-instance denial and runner isolation. |
 
 ## Proposed files and contracts
 
@@ -55,21 +64,16 @@ These paths describe planned file boundaries for scoped access and incidents.
 | Proposed file under `backend/` | Responsibility and first acceptance check |
 | --- | --- |
 | `src/domain/client.rs` | Client type, audience and allowed scopes. A request cannot exceed the registered grant policy. |
-| `src/domain/incident.rs` | Incident state, eligibility and strict quorum. Validate empty, exact-25% and above-25% electorates. |
 | `src/core/services/enrollment_service.rs` | Invitation issuance and redemption within the caller's grant ceiling. Concurrent redemption succeeds once. |
 | `src/core/services/authorization_service.rs` | Client-bound code exchange and resource policy decisions. Validate PKCE, grants and object scope at the relevant boundary. |
-| `src/core/services/incident_service.rs` | Case escalation, quorum, suspension and recovery authorization. Concurrent votes cross the threshold once. |
 | `src/infra/repo/invitation_repo.rs` | Atomic redemption with membership persistence. Test rollback after a failed grant. |
 | `src/infra/repo/client_repo.rs` | Client registration and authorization-code persistence. Consume each code at most once. |
-| `src/infra/repo/incident_repo.rs` | Store cases, eligibility, votes and suspension decisions. Couple decisions to audit and outbox writes. |
 | `src/infra/repo/audit_repo.rs` | Append audit events and enqueue notifications transactionally. Record denial outcomes without logging credential material. |
 | `src/infra/notifications/email.rs` | Deliver approved templates from outbox entries. Retrying an event must not duplicate the intended notification. |
 | `src/infra/cache/rate_limit.rs` | Extend login budgets to other routes and client identities. Test overlap, concurrency and unavailable Redis. |
 | `src/api/routes/enrollment.rs` | Expose invitation operations through authenticated admin routes and a limited redemption endpoint. |
 | `src/api/routes/oauth.rs` | Expose authorization, token and key-discovery endpoints when their contracts are ready. |
-| `src/api/routes/incidents.rs` | Expose reporting, voting and recovery actions with step-up authorization. |
-| `migrations/0007_identity_access.sql` | Add clients, codes, invitation memberships and durable revocation versions. Require a compatibility and backfill review. |
-| `migrations/0008_incident_audit.sql` | Add incident, eligibility, vote, audit and outbox tables with uniqueness and referential constraints. |
+| `migrations/0009_identity_access.sql` | Add clients, codes, invitation memberships and durable revocation versions. Require a compatibility and backfill review. |
 
 Add durable schema and repository contracts before wiring callers. Backfill
 versions and bound freshness before distributing verification or activating

@@ -17,6 +17,8 @@ pub struct User {
     pub password_hash: String,
     pub role: UserRole,
     pub is_active: bool,
+    #[serde(default, skip_serializing)]
+    pub security_epoch: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -30,6 +32,7 @@ impl User {
             password_hash,
             role,
             is_active: true,
+            security_epoch: 0,
             created_at: now,
             updated_at: now,
         }

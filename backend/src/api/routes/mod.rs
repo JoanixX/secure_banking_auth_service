@@ -1,6 +1,7 @@
 pub mod access;
 pub mod admin;
 pub mod auth;
+pub mod incidents;
 
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::routing::{get, patch, post, put};
@@ -24,6 +25,7 @@ pub fn build_router(state: AppState) -> Router {
     let public = Router::new()
         .route("/auth/register", post(auth::register))
         .route("/auth/login", post(auth::login))
+        .route("/auth/recover", post(incidents::recover))
         .route("/auth/refresh", post(auth::refresh));
 
     let api = public
@@ -94,6 +96,7 @@ fn authenticated_routes(state: &AppState) -> Router<AppState> {
     session
         .merge(administration)
         .merge(access::routes())
+        .merge(incidents::routes())
         .route_layer(axum::middleware::from_fn_with_state::<
             _,
             _,

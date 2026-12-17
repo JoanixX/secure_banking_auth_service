@@ -1,5 +1,10 @@
 # Incident response and audit design
 
+The [implemented API](../incident-api.md) covers the single-region demo.
+The requirements below also describe production targets. The demo uses
+Mailpit, a PostgreSQL audit table and manual review references. The test
+inbox cannot contact real managers.
+
 ## Containment
 
 A bearer access token alone cannot identify which presenter stole it. Open an
@@ -77,6 +82,6 @@ window with approved, bounded retention for archived incidents and documented
 legal holds. Final retention and disclosure policy require organizational
 approval.
 
-The baseline has structured operational logs. Incident state, notification,
-quorum, recovery and durable audit are design work and need their own acceptance
-tests before any production claim.
+Remaining work includes separating database ownership, reviewing every
+sensitive write during concurrent recovery, validating independent evidence,
+and testing containment under failover and partial network outages.

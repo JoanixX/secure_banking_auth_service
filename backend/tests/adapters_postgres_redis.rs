@@ -97,6 +97,7 @@ fn refresh_record(user_id: Uuid, family_id: Uuid, token_hash: &str) -> RefreshTo
         user_id,
         family_id,
         mfa_verified: false,
+        security_epoch: 0,
         token_hash: token_hash.to_owned(),
         issued_at: now,
         expires_at: now + Duration::days(7),
@@ -168,7 +169,7 @@ async fn user_updates_are_persisted_and_a_missing_user_is_reported() {
     assert!(!disabled.is_active);
 
     users
-        .update_password_hash(user.id, "a-new-hash")
+        .update_password_hash(user.id, "a-new-hash", user.security_epoch)
         .await
         .unwrap();
     let reloaded = users.find_by_id(user.id).await.unwrap().unwrap();

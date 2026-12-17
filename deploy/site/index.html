@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="description" content="Run an isolated authentication flow and inspect how a Rust identity service handles refresh token replay.">
+  <title>Identity Lab · Secure Banking</title>
+  <link rel="stylesheet" href="site.css">
+  <script src="site.js" defer></script>
+</head>
+<body>
+  <header><nav>
+    <strong><svg viewBox="0 0 32 36" aria-hidden="true"><path d="M16 2 30 7v10q0 10-14 17Q2 27 2 17V7Z" fill="#174d42"/><path d="m9 17 5 5 9-10" fill="none" stroke="#ceff98" stroke-width="3"/></svg>Secure Banking</strong>
+    <a href="https://github.com/JoanixX/secure_banking_auth_service" target="_blank" rel="noopener noreferrer">View source <svg width="13" height="13" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 13 13 3M4 3h9v9" fill="none" stroke="currentColor" stroke-width="2"/></svg></a>
+  </nav></header>
+  <main>
+    <section class="hero">
+      <div>
+        <small>Identity lab &nbsp; / &nbsp; Rust + Axum</small>
+        <h1>When does a token<br>stop working?</h1>
+        <p>Run a real session against an isolated API. Follow each request from sign-in to revocation using a disposable account.</p>
+      </div>
+      <svg class="art" viewBox="0 0 360 254" aria-hidden="true">
+        <defs>
+          <pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="4" cy="4" r="1.3" fill="#538878"/></pattern>
+          <linearGradient id="face" x2="1" y2="1"><stop stop-color="#efffc5"/><stop offset="1" stop-color="#a3ed81"/></linearGradient>
+        </defs>
+        <rect width="360" height="254" fill="url(#grid)"/>
+        <g fill="none" stroke="#85b6a3">
+          <circle cx="180" cy="127" r="114" stroke-dasharray="3 9"/>
+          <circle cx="180" cy="127" r="94"/>
+          <path d="M0 127h82M278 127h82"/>
+          <ellipse cx="180" cy="127" rx="164" ry="54" transform="rotate(-22 180 127)"/>
+        </g>
+        <g transform="translate(180 127) rotate(12)">
+          <path d="M0 -79 69 -55V0Q69 52 0 85Q-69 52 -69 0V-55Z" fill="#76b575" stroke="#0c332b" stroke-width="5"/>
+          <path d="M-6 -86 63 -62V-7Q63 45 -6 78Q-75 45 -75 -7V-62Z" fill="url(#face)" stroke="#0c332b" stroke-width="4"/>
+          <path d="M-6 -74 52 -54V-7Q52 36 -6 66Q-64 36 -64 -7V-54Z" fill="none" stroke="#639b62" stroke-width="2"/>
+          <circle cx="-6" cy="-20" r="18" fill="#123f34"/><path d="M-12 -9H0L6 25H-18Z" fill="#123f34"/>
+        </g>
+        <g fill="#ceff98" stroke="#103a31" stroke-width="4"><circle cx="309" cy="54" r="10"/><circle cx="55" cy="202" r="7"/><circle cx="91" cy="94" r="6"/></g>
+      </svg>
+    </section>
+    <div class="columns">
+      <section class="panel">
+        <div class="heading"><h2>Session trace</h2><span id="badge">Ready</span></div>
+        <div class="tabs" role="group" aria-label="Scenario">
+          <button aria-pressed="true" data-mode="replay">Token replay</button>
+          <button aria-pressed="false" data-mode="logout">Sign out</button>
+        </div>
+        <p id="scenario"></p>
+        <ol id="steps"></ol>
+        <button id="run">Run scenario <span aria-hidden="true">→</span></button>
+        <p id="result" role="status">Only paths, status codes and timings leave the server.</p>
+      </section>
+      <aside>
+        <section class="panel">
+          <small>Policy simulator</small>
+          <h2>Team suspension</h2>
+          <p>If a manager misses the review deadline, more than 25% of eligible teammates must request suspension.</p>
+          <label for="members">Eligible teammates <output id="count" for="members"></output></label>
+          <input id="members" type="range" min="0" max="32" value="17">
+          <label for="votes">Distinct votes <output id="tally" for="votes"></output></label>
+          <input id="votes" type="range" min="0" max="17" value="4">
+          <div id="people" aria-hidden="true"></div>
+          <div id="decision" role="status"></div>
+          <p class="note">Try 4 and 5 votes with 17 members. This simulation never changes an account.</p>
+        </section>
+        <details class="panel">
+          <summary>Why are some requests denied?</summary>
+          <p>A regular user gets 403 on the admin route. Reusing a spent refresh token revokes its family. A withdrawn access token gets 401 even before its expiry.</p>
+        </details>
+      </aside>
+    </div>
+  </main>
+  <footer>Secure Banking Auth Service &nbsp; / &nbsp; PostgreSQL · Redis · Argon2id · JWT</footer>
+</body>
+</html>

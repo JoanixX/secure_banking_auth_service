@@ -39,6 +39,8 @@ pub struct Claims {
     /// invalidates every token that carries a lower one, which is how an
     /// unbounded number of live tokens is retired with a single write.
     pub ver: u64,
+    #[serde(default)]
+    pub security_epoch: i64,
     /// Legacy access tokens predate second-factor verification.
     #[serde(default)]
     pub mfa_verified: bool,
@@ -112,8 +114,20 @@ impl TokenService {
         token_version: u64,
         mfa_verified: bool,
     ) -> Result<(String, Claims)> {
+        self.issue_at_epoch(user_id, role, token_version, mfa_verified, 0)
+    }
+
+    pub fn issue_at_epoch(
+        &self,
+        user_id: Uuid,
+        role: UserRole,
+        token_version: u64,
+        mfa_verified: bool,
+        security_epoch: i64,
+    ) -> Result<(String, Claims)> {
         let now = Utc::now();
         let claims = Claims {
+            security_epoch,
             sub: user_id.to_string(),
             iss: self.issuer.clone(),
             aud: self.audience.clone(),

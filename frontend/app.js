@@ -423,6 +423,7 @@ function reset() {
   elements.adminTotp.value = "";
   elements.notice.textContent = "";
 
+  elements.password.value = crypto.randomUUID();
   elements.email.value = `casey-${Math.random().toString(36).slice(2, 8)}@bank.example`;
   elements.log.innerHTML = '<p class="empty">Nothing sent yet.</p>';
 

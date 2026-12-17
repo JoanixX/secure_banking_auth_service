@@ -12,6 +12,7 @@ pub mod config;
 pub mod core;
 pub mod domain;
 pub mod infra;
+pub mod showcase;
 pub mod utils;
 
 use std::sync::Arc;
@@ -38,6 +39,7 @@ use crate::infra::security::{login::LoginGuard, totp::TotpStore};
 /// exists and which adapter satisfies it. Tests build the same state with their
 /// own adapters.
 pub fn build_state(config: Config, pool: sqlx::PgPool, redis: redis::Client) -> AppState {
+    let incidents = Arc::new(infra::repo::incident_repo::PgIncidents(pool.clone()));
     let access = Arc::new(AccessService::new(Arc::new(PgAccessRepository::new(
         pool.clone(),
     ))));
@@ -79,6 +81,7 @@ pub fn build_state(config: Config, pool: sqlx::PgPool, redis: redis::Client) -> 
     ));
 
     AppState {
+        incidents,
         access,
         auth,
         admin,

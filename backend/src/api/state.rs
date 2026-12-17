@@ -11,6 +11,7 @@ use crate::infra::security::token::TokenService;
 /// pools: the only way to touch the database is through a port.
 #[derive(Clone)]
 pub struct AppState {
+    pub incidents: Arc<dyn crate::core::ports::incidents::IncidentRepository>,
     pub access: Arc<AccessService>,
     pub auth: Arc<AuthService>,
     pub admin: Arc<AdminService>,

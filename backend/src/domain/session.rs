@@ -13,6 +13,8 @@ pub struct RefreshTokenRecord {
     #[serde(skip_serializing)]
     pub mfa_verified: bool,
     #[serde(skip_serializing)]
+    pub security_epoch: i64,
+    #[serde(skip_serializing)]
     pub token_hash: String,
     pub issued_at: DateTime<Utc>,
     pub expires_at: DateTime<Utc>,
@@ -82,6 +84,7 @@ mod tests {
             user_id: Uuid::new_v4(),
             family_id: Uuid::new_v4(),
             mfa_verified: false,
+            security_epoch: 0,
             token_hash: "digest".into(),
             issued_at: now,
             expires_at: now + Duration::days(7),

@@ -8,6 +8,17 @@ that has already been granted.
 [![CI](https://github.com/JoanixX/secure_banking_auth_service/actions/workflows/ci.yml/badge.svg)](https://github.com/JoanixX/secure_banking_auth_service/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+## Run the portfolio demo
+
+Use the [isolated deployment](deploy/README.md) to host the visitor interface
+on a dedicated VM. It runs real token replay and logout scenarios with
+disposable accounts. The browser receives six redacted results and can
+simulate the team suspension threshold. The private identity API, test inbox
+and administrative forms stay outside the public deployment.
+
+See [incident response](docs/incident-api.md) for the authenticated workflow,
+including the escalation deadline, vote rules, evidence and recovery process.
+
 ## Security model
 
 The runnable baseline is a Rust/Axum portfolio demo with PostgreSQL, Redis and
@@ -30,9 +41,9 @@ verification succeeds.
 | --- | --- | --- |
 | Password guessing and enrollment abuse | Argon2id, bounded login hashing, shared account and IP limits, administrator TOTP and one-time invitations. | Verify addresses, protect other endpoints and add phishing-resistant factors. |
 | Refresh theft or replay | Hashed single-use refresh tokens, atomic rotation and family revocation. A concurrent duplicate can terminate the family. | Serialize refresh on the client, require reauthentication on ambiguous replay, and evaluate sender binding before permitting retry recovery. |
-| Access theft and stale decisions | HS256 JWTs, 15-minute default expiry and Redis revocation checks. Missing Redis keys imply no deny entry and a version of zero. | Durable versions and fail-closed enforcement with a measured containment target under 10 seconds after a decision. |
+| Access theft and stale decisions | HS256 JWTs, 15-minute default expiry and Redis revocation checks. Missing Redis keys imply no deny entry and a version of zero. | Incident epochs are durable. General Redis revocations still need durable versions and multi-region containment tests. |
 | Cross-application or delegated privilege | Single JWT audience, platform roles and per-team delegation checked in PostgreSQL. | Asymmetric signing, client policies, OAuth authorization code with PKCE and object-level checks in resource services. |
-| Incident handling and audit | Structured operational events and session revocation. | Durable audit, priority manager notification, authenticated quorum, account suspension and controlled recovery. |
+| Incident handling and audit | PostgreSQL incident history, a priority test inbox, reauthenticated voting, durable suspension and assisted password recovery. | Independent evidence verification, immutable export, production delivery and formal retention. |
 
 The design work makes the intended controls and rollout gates reviewable.
 Implementing those controls changes persisted state, client contracts and
@@ -41,7 +52,7 @@ explicit: online revocation reduces exposure and adds an availability
 dependency, while strict refresh reuse handling contains ambiguous replay at
 the cost of reauthentication after a lost response.
 
-### A stolen refresh token is detected, not just tolerated
+### Refresh reuse and incident review
 
 Refresh tokens are opaque 32-byte random strings, stored only as SHA-256
 digests, and grouped into **families**. A sign-in opens a family; every refresh
@@ -52,11 +63,12 @@ That single-use rule is what turns theft into a detectable event. If an attacker
 copies a refresh token, one of two things happens: they use it and the real
 user's next refresh presents an already-consumed token, or the real user uses it
 first and the attacker's attempt does. Either way the service sees one token
-exchanged twice, which cannot happen in normal operation.
+exchanged twice. An accidental retry can also cause this event.
 
 It cannot tell which party is the thief, so it does not try. The whole family is
 revoked, the user's token version is incremented, and both sides have to sign in
 again. The legitimate user loses one session; the attacker loses their foothold.
+For a single assigned team, a replay also requests manager review.
 Other refresh families can still renew if the account remains active. Access
 tokens from those sessions are also retired by the user-wide version bump.
 
@@ -66,6 +78,11 @@ simultaneous refreshes of the same token cannot both succeed. Exactly one wins
 and the other is handled as a reuse.
 
 ### An access token can be withdrawn before it expires
+
+On every protected request, PostgreSQL checks the account, role and
+`security_epoch` in addition to Redis revocation checks. Suspension and
+recovery both advance the epoch. An old JWT cannot regain access following
+recovery, even after Redis loses its state.
 
 A JWT is a signed statement about the past, and its holder cannot be made to
 forget it. That is the well-known cost of stateless tokens, and it is why every
@@ -210,15 +227,25 @@ Design notes and the trade-offs behind the structure are in
 ## Quick start
 
 ```bash
-# On a fresh checkout, create the local keys once.
+# Private development only. Keep any existing keys.
 if [ ! -e .env ]; then
   (umask 077
-   printf 'AUTH_JWT_SECRET=%s\nAUTH_MFA_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > .env)
+   {
+     printf 'AUTH_JWT_SECRET=%s\n' "$(openssl rand -hex 32)"
+     printf 'AUTH_MFA_KEY=%s\n' "$(openssl rand -hex 32)"
+     printf 'AUTH_BOOTSTRAP_ADMIN_EMAIL=admin@bank.example\n'
+     printf 'AUTH_BOOTSTRAP_ADMIN_PASSWORD=%s\n' "$(openssl rand -hex 24)"
+   } > .env)
 fi
 docker compose up --build -d
 ```
 
-That brings up Postgres, Redis, the service and a small browser demo. Migrations
+For an existing `.env`, configure independent JWT and MFA keys and both
+bootstrap variables before starting a fresh installation. There is no
+default administrator password. Use a password manager for the private
+bootstrap password. Remove both bootstrap values after enrollment.
+
+The private stack starts PostgreSQL, Redis, Mailpit, the API and browser demo. Migrations
 apply on startup, and a super administrator is created from
 `AUTH_BOOTSTRAP_ADMIN_EMAIL` and `AUTH_BOOTSTRAP_ADMIN_PASSWORD` if the address
 is not already registered.
@@ -226,6 +253,7 @@ is not already registered.
 - API: `http://localhost:3000`, routes under `/api/v1`
 - Health: `http://localhost:3000/health`
 - Browser demo: `http://localhost:8080`
+- Isolated Mailpit inbox: `http://127.0.0.1:8025`
 
 ### Enroll an administrator
 
@@ -249,6 +277,15 @@ by rerunning the command. An active factor cannot be printed again or replaced
 by this command. Plan for device loss before enabling this demo.
 
 ### Upgrade existing deployments
+
+Back up PostgreSQL and stop all older API instances. Apply migrations
+`0007_incidents.sql` and `0008_incident_notifications.sql` together on startup.
+Legacy tokens and refresh rows start at epoch zero. Existing team memberships
+receive the migration timestamp as their initial join time. Review the
+[incident contract](docs/incident-api.md) before enabling team reports.
+The development stack binds all host ports to loopback. Mailpit is isolated
+on a private network. Other deployments queue messages unless an approved
+test mailbox is configured.
 
 Set the new encryption key first. Stop old instances before deploying
 migration `0006_admin_mfa.sql`. Older binaries can still issue password-only
@@ -312,7 +349,8 @@ insufficient permission, reused refresh token, wrong password, deactivated
 account, unknown permission name.
 
 The integration tests in `backend/tests/adapters_postgres_redis.rs`,
-`backend/tests/login_security.rs` and `backend/tests/scoped_access.rs`
+`backend/tests/login_security.rs`, `backend/tests/incidents.rs` and
+`backend/tests/scoped_access.rs`
 use real services to check rotation, single-use TOTP under concurrency,
 legacy session rejection, login budgets and delegated access.
 
@@ -340,24 +378,24 @@ Specifically:
 - **Signing is symmetric (HS256).** Every service holding the secret can mint
   tokens as well as verify them. An asymmetric scheme is what you would need
   before distributing verification past a trust boundary, and it is not built.
-- **Throttling covers login only.** Registration, refresh, password changes
+- **Throttling covers login, incident proofs and demo runs.** Registration, refresh, password changes
   and other routes still need budgets. The thresholds need load testing.
-- **There is no audit log.** Revocations, role changes and reuse detections are
-  written to the structured log with the user id attached, but there is no
-  queryable, tamper-evident record of who did what.
+- **Audit coverage is partial.** Incident actions and family revocations are
+  persisted. Broad policy auditing, export and independent tamper protection
+  are pending.
 - **Permission decisions depend on Redis cache freshness.** The adapter uses
   shared Redis keys and deletes the role key on edits. A concurrent stale read
   can repopulate the key, so invalidation alone does not establish a propagation
   bound.
 - **Email delivery and ownership verification are pending.** A code proves
   possession of an invitation. The issuer must verify the recipient separately.
-  Password reset, lost-device recovery, encryption key rotation, WebAuthn
+  Self-service password reset, lost-device recovery, key rotation, WebAuthn
   and MFA for additional roles remain pending. TOTP is vulnerable to phishing.
   The provisioning operator can see the seed and must be trusted.
 - **Nothing here has been load tested.** No throughput or latency figure is
   claimed anywhere in this repository, because none has been measured.
-- **The compose file ships development credentials in plaintext.** They are
-  placeholders and are unsafe anywhere but a local machine.
+- **Private Compose uses a development database password.** Keep this stack
+  on loopback. The separate portfolio deployment generates dedicated secrets.
 - **The browser demo is a demonstration, not a reference client.** It keeps
   tokens in memory in a single page and makes no attempt at the storage and
   XSS-hardening a real front end would need.

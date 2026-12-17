@@ -40,7 +40,12 @@ pub trait UserRepository: Send + Sync {
         expected: UserRole,
         is_active: bool,
     ) -> ServiceResult<User>;
-    async fn update_password_hash(&self, id: Uuid, password_hash: &str) -> ServiceResult<()>;
+    async fn update_password_hash(
+        &self,
+        id: Uuid,
+        password_hash: &str,
+        expected_epoch: i64,
+    ) -> ServiceResult<()>;
 }
 
 #[async_trait]
@@ -127,3 +132,4 @@ pub trait LoginProtection: Send + Sync {
     /// Consume exactly one time step, including on the first sign-in.
     async fn verify_totp(&self, id: Uuid, code: &str) -> ServiceResult<()>;
 }
+pub mod incidents;

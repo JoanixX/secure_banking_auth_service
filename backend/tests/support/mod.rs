@@ -195,9 +195,17 @@ impl UserRepository for InMemoryUserRepository {
         Ok(user.clone())
     }
 
-    async fn update_password_hash(&self, id: Uuid, password_hash: &str) -> ServiceResult<()> {
+    async fn update_password_hash(
+        &self,
+        id: Uuid,
+        password_hash: &str,
+        expected_epoch: i64,
+    ) -> ServiceResult<()> {
         let mut users = self.users.lock().unwrap();
         let user = users.get_mut(&id).ok_or(ServiceError::UserNotFound(id))?;
+        if user.security_epoch != expected_epoch {
+            return Err(ServiceError::TokenRevoked);
+        }
         user.password_hash = password_hash.to_owned();
         user.updated_at = Utc::now();
         Ok(())
@@ -499,6 +507,9 @@ impl TestApp {
         // The other routes never acquire a connection from this lazy pool.
         let pool = sqlx::PgPool::connect_lazy(&config.database_url).unwrap();
         let state = AppState {
+            incidents: Arc::new(
+                secure_auth_service::infra::repo::incident_repo::PgIncidents(pool.clone()),
+            ),
             access: Arc::new(AccessService::new(Arc::new(PgAccessRepository::new(pool)))),
             auth,
             admin,

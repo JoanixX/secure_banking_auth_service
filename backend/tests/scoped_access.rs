@@ -382,7 +382,7 @@ async fn super_admin_is_provisioned_outside_the_role_editor() {
         .update_active(root.id, UserRole::SuperAdmin, false)
         .await
         .unwrap();
-    root.call("POST", "/admin/applications", json!({"name":"test"}), 403)
+    root.call("POST", "/admin/applications", json!({"name":"test"}), 401)
         .await;
 }
 

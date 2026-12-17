@@ -27,7 +27,7 @@ impl PgUserRepository {
     }
 }
 
-const COLUMNS: &str = "id, email, password_hash, role, is_active, created_at, updated_at";
+const COLUMNS: &str = "id, email, password_hash, role, (is_active AND NOT incident_blocked) AS is_active, security_epoch, created_at, updated_at";
 
 fn map_user(row: &PgRow) -> ServiceResult<User> {
     let role: String = row.try_get("role").map_err(to_internal)?;
@@ -38,6 +38,7 @@ fn map_user(row: &PgRow) -> ServiceResult<User> {
         password_hash: row.try_get("password_hash").map_err(to_internal)?,
         role: UserRole::from_str(&role)
             .map_err(|e| ServiceError::Internal(anyhow::anyhow!("stored role is unusable: {e}")))?,
+        security_epoch: row.try_get("security_epoch").map_err(to_internal)?,
         is_active: row.try_get("is_active").map_err(to_internal)?,
         created_at: row.try_get("created_at").map_err(to_internal)?,
         updated_at: row.try_get("updated_at").map_err(to_internal)?,
@@ -229,7 +230,7 @@ impl UserRepository for PgUserRepository {
         role: UserRole,
     ) -> ServiceResult<User> {
         let row = sqlx::query(&format!(
-            "UPDATE users SET role = $2, updated_at = $3 WHERE id = $1 AND role = $4 RETURNING {COLUMNS}"
+            "UPDATE users SET role = $2, updated_at = $3 WHERE id = $1 AND role = $4 AND NOT incident_blocked RETURNING {COLUMNS}"
         ))
         .bind(id)
         .bind(role.as_str())
@@ -250,7 +251,7 @@ impl UserRepository for PgUserRepository {
         is_active: bool,
     ) -> ServiceResult<User> {
         let row = sqlx::query(&format!(
-            "UPDATE users SET is_active = $2, updated_at = $3 WHERE id = $1 AND role = $4 RETURNING {COLUMNS}"
+            "UPDATE users SET is_active = $2, updated_at = $3 WHERE id = $1 AND role = $4 AND NOT incident_blocked RETURNING {COLUMNS}"
         ))
         .bind(id)
         .bind(is_active)
@@ -264,12 +265,17 @@ impl UserRepository for PgUserRepository {
         map_user(&row)
     }
 
-    async fn update_password_hash(&self, id: Uuid, password_hash: &str) -> ServiceResult<()> {
+    async fn update_password_hash(
+        &self,
+        id: Uuid,
+        password_hash: &str,
+        expected_epoch: i64,
+    ) -> ServiceResult<()> {
         let result =
-            sqlx::query("UPDATE users SET password_hash = $2, updated_at = $3 WHERE id = $1")
+            sqlx::query("UPDATE users SET password_hash = $2, updated_at = $3 WHERE id = $1 AND NOT incident_blocked AND security_epoch=$4")
                 .bind(id)
                 .bind(password_hash)
-                .bind(Utc::now())
+                .bind(Utc::now()).bind(expected_epoch)
                 .execute(&self.pool)
                 .await
                 .map_err(to_internal)?;

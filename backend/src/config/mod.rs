@@ -65,10 +65,12 @@ impl Config {
             .add_source(Environment::with_prefix("AUTH"))
             .build()?;
 
-        let config: Config = loader
+        let mut config: Config = loader
             .try_deserialize()
             .context("configuration is incomplete; see .env.example for the required variables")?;
 
+        config.bootstrap_admin_email = config.bootstrap_admin_email.filter(|s| !s.is_empty());
+        config.bootstrap_admin_password = config.bootstrap_admin_password.filter(|s| !s.is_empty());
         config.validate()?;
         Ok(config)
     }

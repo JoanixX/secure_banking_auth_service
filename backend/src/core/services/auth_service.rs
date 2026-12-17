@@ -127,13 +127,47 @@ impl AuthService {
         self.users.create(&user).await
     }
 
-    pub async fn login(
+    pub async fn check_session(&self, id: Uuid, claims: &Claims) -> ServiceResult<()> {
+        let current = self
+            .users
+            .find_by_id(id)
+            .await?
+            .ok_or(ServiceError::TokenRevoked)?;
+        if !current.is_active
+            || current.role != claims.role
+            || current.security_epoch != claims.security_epoch
+        {
+            return Err(ServiceError::TokenRevoked);
+        }
+        Ok(())
+    }
+
+    pub async fn step_up(
+        &self,
+        id: Uuid,
+        password: &str,
+        totp: Option<&str>,
+        peer: std::net::IpAddr,
+    ) -> ServiceResult<User> {
+        let user = self
+            .users
+            .find_by_id(id)
+            .await?
+            .ok_or(ServiceError::AccessDenied)?;
+        let verified = self.authenticate(&user.email, password, totp, peer).await?;
+        if verified.id != id {
+            return Err(ServiceError::AccessDenied);
+        }
+        Ok(verified)
+    }
+
+    async fn authenticate(
         &self,
         email: &str,
         password: &str,
         totp: Option<&str>,
         peer: std::net::IpAddr,
-    ) -> ServiceResult<IssuedTokens> {
+    ) -> ServiceResult<User> {
         let email = normalize_email(email);
         self.protection.admit(&email, peer).await?;
         let user = self.users.find_by_email(&email).await?;
@@ -168,6 +202,18 @@ impl AuthService {
                 .await?;
         }
 
+        Ok(user)
+    }
+
+    pub async fn login(
+        &self,
+        email: &str,
+        password: &str,
+        totp: Option<&str>,
+        peer: std::net::IpAddr,
+    ) -> ServiceResult<IssuedTokens> {
+        let user = self.authenticate(email, password, totp, peer).await?;
+        let mfa_verified = user.role.requires_mfa();
         // A sign-in opens a new rotation chain. Chains are independent, so
         // revoking the one belonging to a stolen token does not sign the user
         // out of their other devices.
@@ -215,11 +261,13 @@ impl AuthService {
             return Err(ServiceError::AccountDeactivated);
         }
 
-        if user.role.requires_mfa() && !record.mfa_verified {
+        if user.security_epoch != record.security_epoch
+            || (user.role.requires_mfa() && !record.mfa_verified)
+        {
             return Err(ServiceError::InvalidRefreshToken);
         }
 
-        let successor = self.new_refresh_record(user.id, record.family_id, record.mfa_verified);
+        let successor = self.new_refresh_record(&user, record.family_id, record.mfa_verified);
         let (raw_refresh, successor_record) = successor;
 
         // The repository consumes the presented row and inserts its successor
@@ -317,7 +365,7 @@ impl AuthService {
 
         let password_hash = hashing::hash_password(new_password).map_err(ServiceError::Internal)?;
         self.users
-            .update_password_hash(user_id, &password_hash)
+            .update_password_hash(user_id, &password_hash, user.security_epoch)
             .await?;
 
         // Changing a password is the one action a user takes when they believe
@@ -362,7 +410,7 @@ impl AuthService {
     ) -> ServiceResult<IssuedTokens> {
         let (access_token, expires_in) = self.mint_access_token(user, mfa_verified).await?;
 
-        let (raw_refresh, record) = self.new_refresh_record(user.id, family_id, mfa_verified);
+        let (raw_refresh, record) = self.new_refresh_record(user, family_id, mfa_verified);
         self.refresh_tokens.insert(&record).await?;
 
         Ok(IssuedTokens {
@@ -382,7 +430,13 @@ impl AuthService {
         let version = self.revocations.token_version(user.id).await?;
         let (token, claims) = self
             .tokens
-            .issue_access_token(user.id, user.role, version, mfa_verified)
+            .issue_at_epoch(
+                user.id,
+                user.role,
+                version,
+                mfa_verified,
+                user.security_epoch,
+            )
             .map_err(ServiceError::Internal)?;
 
         Ok((token, claims.exp - claims.iat))
@@ -390,7 +444,7 @@ impl AuthService {
 
     fn new_refresh_record(
         &self,
-        user_id: Uuid,
+        user: &User,
         family_id: Uuid,
         mfa_verified: bool,
     ) -> (String, RefreshTokenRecord) {
@@ -399,7 +453,8 @@ impl AuthService {
 
         let record = RefreshTokenRecord {
             id: Uuid::new_v4(),
-            user_id,
+            user_id: user.id,
+            security_epoch: user.security_epoch,
             family_id,
             mfa_verified,
             token_hash: opaque.hash,

@@ -20,10 +20,12 @@ async fn main() -> Result<()> {
     let config = Config::load()?;
 
     let pool = infra::db::connect(&config.database_url, config.database_max_connections).await?;
-    if let Some(command) = std::env::args().nth(1) {
+    let command = std::env::args().nth(1);
+    let showcase = command.as_deref() == Some("showcase");
+    if command.is_some() && !showcase {
         anyhow::ensure!(
-            command == "enroll-mfa" && std::env::args().len() == 2,
-            "usage: secure_auth_service [enroll-mfa]"
+            command.as_deref() == Some("enroll-mfa") && std::env::args().len() == 2,
+            "usage: secure_auth_service [enroll-mfa|showcase]"
         );
         anyhow::ensure!(
             io::stdin().is_terminal() && io::stdout().is_terminal(),
@@ -51,8 +53,18 @@ async fn main() -> Result<()> {
     infra::cache::ping(&redis).await?;
     info!("revocation store ready");
 
-    let state = build_state(config.clone(), pool, redis);
-    bootstrap_admin(&state, &config).await?;
+    let state = build_state(config.clone(), pool.clone(), redis);
+    let router = if showcase {
+        anyhow::ensure!(
+            config.bootstrap_admin_email.is_none(),
+            "showcase does not accept bootstrap credentials"
+        );
+        secure_auth_service::showcase::router(state, pool)
+    } else {
+        infra::incident_worker::start(pool, std::env::var("AUTH_TEST_MAILBOX").ok())?;
+        bootstrap_admin(&state, &config).await?;
+        build_router(state)
+    };
 
     let addr = SocketAddr::from(([0, 0, 0, 0], config.port));
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -60,7 +72,7 @@ async fn main() -> Result<()> {
 
     axum::serve(
         listener,
-        build_router(state).into_make_service_with_connect_info::<SocketAddr>(),
+        router.into_make_service_with_connect_info::<SocketAddr>(),
     )
     .await?;
 

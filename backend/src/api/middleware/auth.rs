@@ -82,6 +82,8 @@ async fn authorize(
         return Err(ServiceError::TokenRevoked.into());
     }
 
+    // A Redis restart must never clear an incident suspension.
+    state.auth.check_session(user_id, &claims).await?;
     Ok(AuthenticatedUser {
         user_id,
         role: claims.role,

@@ -18,7 +18,7 @@ path = "src/main.rs"
 # Web framework and async runtime.
 axum = { version = "0.7", features = ["macros"] }
 tokio = { version = "1", features = ["full"] }
-tower = "0.4"
+tower = { version = "0.4", features = ["util"] }
 tower-http = { version = "0.5", features = ["cors", "trace", "timeout", "limit"] }
 
 # Serialization.
@@ -47,6 +47,8 @@ sha2 = "0.10"
 hex = "0.4"
 rand = "0.8"
 
+lettre = { version = "0.11", default-features = false, features = ["builder", "smtp-transport", "tokio1-rustls-tls"] }
+
 # Observability.
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["registry", "env-filter"] }
@@ -66,4 +68,3 @@ async-trait = "0.1"
 
 [dev-dependencies]
 http-body-util = "0.1"
-tower = { version = "0.4", features = ["util"] }

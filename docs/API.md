@@ -14,7 +14,9 @@ permission list it in the table below; the permission is resolved from the
 caller's role on every request, so a grant edit takes effect without waiting for
 tokens to expire.
 
-See also [application and team access](#application-and-team-access).
+See [application and team access](#application-and-team-access) and the
+[incident and recovery endpoints](incident-api.md). The public portfolio
+runner exposes only `/health`, `/demo/replay` and `/demo/logout`.
 
 ## Endpoints
 
@@ -164,7 +166,7 @@ role-to-permission mapping:
 `status` is derived: `revoked`, then `rotated` (the token was exchanged),
 then `expired`, otherwise `active`. `revoked_reason` is one of `logout`,
 `logout_all`, `reuse_detected`, `password_changed`, `role_changed`,
-`account_deactivated` or `admin_revoked`. The token digest is never returned:
+`account_deactivated`, `incident` or `admin_revoked`. The token digest is never returned:
 an operator is shown that a session exists, never how to present it.
 
 ### RoleGrants

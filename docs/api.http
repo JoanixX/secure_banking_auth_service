@@ -11,9 +11,10 @@
 
 @host = http://localhost:3000
 @admin_email = admin@bank.example
-@admin_password = local-admin-password
+@admin_password = {{$processEnv AUTH_BOOTSTRAP_ADMIN_PASSWORD}}
 @email = casey@bank.example
-@password = correct-horse-battery
+# Set a unique password in the client environment for each demo.
+@password = {{$processEnv DEMO_USER_PASSWORD}}
 
 ### 0. The service is up.
 GET {{host}}/health

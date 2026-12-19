@@ -39,6 +39,11 @@ use crate::infra::security::{login::LoginGuard, totp::TotpStore};
 /// exists and which adapter satisfies it. Tests build the same state with their
 /// own adapters.
 pub fn build_state(config: Config, pool: sqlx::PgPool, redis: redis::Client) -> AppState {
+    let oidc = Arc::new(infra::oidc::Provider::new(
+        pool.clone(),
+        redis.clone(),
+        &config.mfa_key,
+    ));
     let incidents = Arc::new(infra::repo::incident_repo::PgIncidents(pool.clone()));
     let access = Arc::new(AccessService::new(Arc::new(PgAccessRepository::new(
         pool.clone(),
@@ -81,6 +86,7 @@ pub fn build_state(config: Config, pool: sqlx::PgPool, redis: redis::Client) -> 
     ));
 
     AppState {
+        oidc,
         incidents,
         access,
         auth,

@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::domain::oidc::{Access, LIFETIME};
+use crate::domain::oidc::Access;
 
 pub struct Keys {
     pool: PgPool,
@@ -135,7 +135,7 @@ impl Keys {
         let nonce = claims.grant.nonce.take();
         let token = encode(&header, &claims, &key)?;
         let mut result = json!({"access_token":token,"token_type":"Bearer",
-            "expires_in":LIFETIME,"scope":claims.grant.scope});
+            "expires_in":claims.exp - claims.iat,"scope":claims.grant.scope});
         if let Some(nonce) = nonce {
             let amr = if claims.grant.role.requires_mfa() {
                 vec!["pwd", "otp"]

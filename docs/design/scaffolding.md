@@ -64,6 +64,9 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | `src/api/routes/oidc/authorization.rs` | Binds browser consent to a pending request and issues the callback code. |
 | `src/api/routes/oidc/token.rs` | Authenticates clients, exchanges codes and enforces bearer type and audience on resources. |
 | `src/api/routes/oidc/mod.rs` | Publishes metadata and checks active identity, revocation and scope eligibility. |
+| `migrations/0010_oauth_refresh.sql` | Enforces one current refresh digest per delegated family and records revocations and scoped review requests. |
+| `src/infra/oidc/refresh.rs` | Locks families, rotates refresh credentials, applies expiry bounds and persists revocation. |
+| `tests/oidc/refresh.rs` | Verifies consent, rotation races, client isolation, outages, deadlines and withdrawal. |
 | `tests/oidc.rs` | Exercises browser transactions, replay, issuer and audience boundaries, rotation and outages. |
 
 ## Proposed files and contracts
@@ -79,7 +82,7 @@ These paths describe possible extensions to enrollment, audit and revocation.
 | `src/infra/notifications/email.rs` | Deliver approved templates from outbox entries. Retrying an event must not duplicate the intended notification. |
 | `src/infra/cache/rate_limit.rs` | Extend login budgets to other routes and client identities. Test overlap, concurrency and unavailable Redis. |
 | `src/api/routes/enrollment.rs` | Expose invitation operations through authenticated admin routes and a limited redemption endpoint. |
-| `migrations/0010_identity_access.sql` | Add invitation memberships and durable revocation versions. Require a compatibility and backfill review. |
+| `migrations/0011_identity_access.sql` | Add invitation memberships and durable revocation versions. Require a compatibility and backfill review. |
 
 Add durable schema and repository contracts before wiring callers. Backfill
 versions and bound freshness before distributing verification or activating

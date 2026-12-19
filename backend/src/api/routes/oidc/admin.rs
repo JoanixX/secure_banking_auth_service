@@ -18,7 +18,7 @@ use crate::{
     },
     core::error::ServiceError,
     domain::{
-        oidc::{audience, random_token, secure_url, valid_scopes},
+        oidc::{audience, has, random_token, secure_url, valid_scopes},
         user::UserRole,
     },
 };
@@ -76,6 +76,9 @@ async fn register(
     tracing::info!(actor=%caller.user_id,client=%id,application=%app,"OAuth client registered");
     let mut response =
         json!({"client_id":id,"audience":audience(app),"grant_types":["authorization_code"]});
+    if has(&input.scopes, "offline_access") {
+        response["grant_types"] = json!(["authorization_code", "refresh_token"]);
+    }
     if let Some(secret) = secret {
         response["client_secret"] = json!(secret);
     }

@@ -1,7 +1,7 @@
 # Delegated access and sign-in
 
-The private identity API supports an OAuth 2.0 authorization code flow with
-S256 PKCE. Request `openid` to also receive an ID token. The public portfolio
+The private identity API supports OAuth 2.0 authorization codes with S256 PKCE
+and optional rotating refresh tokens. Request `openid` to also receive an ID token. The public portfolio
 runner has no client, consent, token or discovery endpoints. This is a limited
 OpenID Connect profile with explicit consent on each sign-in.
 
@@ -30,6 +30,7 @@ The server compares the exact registered string at both steps.
 
 | Requested scope | Additional requirement | Result |
 | --- | --- | --- |
+| `offline_access` | Another scope, `prompt=consent` and explicit approval | Rotating refresh token bound to one client session |
 | `openid` | A fresh nonce | ID token and UserInfo subject |
 | `email` | `openid` | Email on UserInfo without any assertion of verification |
 | `payments:read` | Registered team in the application and live viewer or approver role | Read permission check |
@@ -94,6 +95,64 @@ Errors include `invalid_client` (401), `invalid_grant` (400) and
 `temporarily_unavailable` (503). Start a new authorization after an uncertain
 exchange. A valid duplicate can invalidate the first response.
 
+## Optional offline access
+
+Existing registrations remain code-only. For a renewable session, include
+`offline_access` in both the registration and the authorization request.
+The registration response will advertise `authorization_code` and
+`refresh_token`. Add `prompt=consent` to the browser request. For example,
+use `scope=openid email offline_access` with a fresh nonce. The consent screen
+shows the maximum duration and inactivity limit. Omitting the offline scope
+keeps the sign-in short-lived even when the client can request renewal.
+
+The initial exchange returns an additional opaque `refresh_token`. Store it
+in a backend secret store or protected native storage. Keep it out of URLs,
+logs and browser storage. Send a form to `POST /oauth/token` with the same
+client authentication as for code exchange. A public client sends the
+following fields. A confidential client can omit `client_id` when using Basic.
+
+```text
+grant_type=refresh_token
+client_id=<registered UUID>
+refresh_token=<current credential>
+```
+
+Omit `scope` or repeat the original scope string exactly. A change requires
+fresh consent. Mixing code exchange fields with refresh is rejected. The
+response contains a new access token and a new refresh token. The session ID,
+subject, original authentication time and scope stay fixed. Each access JWT
+has a fresh identifier. Renewal issues no new ID token and conveys no fresh
+proof of user presence.
+
+- Serialize refreshes per session and atomically replace the stored token.
+  If a response is lost, restart authorization. A delayed retry and a stolen
+  credential can look identical. Reuse of a spent token revokes the entire
+  session, including the winning successor and online access. Other sessions
+  remain independent. Invalid client credentials and wrong-client requests
+  cannot spend the token.
+- The idle window is 24 hours. Successful rotation extends it up to an
+  immutable absolute deadline of seven days or the shorter configured
+  `AUTH_REFRESH_TOKEN_EXPIRATION_DAYS` lifetime. Even the final access JWT
+  expires by that deadline. PostgreSQL stores only SHA-256 digests of random
+  credentials, keeps spent entries for replay detection and locks the family
+  during rotation. The old digest is marked spent and a single successor is
+  inserted in one transaction. A failure after commit requires fresh consent
+  if the client did not receive the successor.
+- To disconnect a client session send `POST /oauth/revoke` as a form with
+  `token=<refresh token>` and optionally `token_type_hint=refresh_token`.
+  Authenticate as for exchange. Any generation identifies the family.
+  Valid clients receive an empty 200 for unknown, foreign and previously
+  revoked tokens too. The endpoint only supports refresh credentials.
+- Online access and renewal require a live Redis marker and an unrevoked
+  PostgreSQL family. Global logout, client disablement, incident suspension
+  and permission withdrawal invalidate affected families. Reinstating a
+  payment grant cannot restore prior offline payment access. The audit trail
+  records a family UUID and reason without the credential. An eligible
+  [replay review](incident-api.md) is routed to the registered team.
+- First-party refresh credentials stay on `/api/v1/auth/refresh`. Clients
+  cannot exchange them at the OAuth token endpoint. First-party single-device
+  logout and the administrative session list remain specific to that API.
+
 ## Verification and containment
 
 - Fetch `GET /oauth/jwks` from the pinned issuer. Use the public key identified
@@ -137,12 +196,12 @@ bindings cannot consume the original grant. Losing Redis state forces fresh
 sign-in. Restoring stale state could restore a consumed code or retired session.
 Single-primary Redis semantics do not establish safety across failover.
 
-The profile omits delegated refresh, offline access, client credentials,
-dynamic registration, SSO cookies, silent authentication, optional OIDC
-request parameters and certification. First-party refresh tokens remain
-private to the existing session API. Client-bound refresh rotation, a browser
-backend, durable revocation across failover and independent audit export
-remain separate work.
+The profile omits machine credentials, dynamic registration, SSO cookies,
+silent authentication and certification. A browser backend, sender-bound
+credentials, renewal rate limits, expired-family cleanup, failover testing
+and independent audit export remain separate work. Public clients depend
+on refresh token possession and rotation for replay detection. A stolen
+credential can be used before the first conflicting exchange.
 
 Run `cargo test --locked --test oidc` in `backend/` with the
 [integration test services](../README.md#testing) enabled. The suite exercises

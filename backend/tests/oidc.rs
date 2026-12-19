@@ -1,3 +1,5 @@
+#[path = "oidc/refresh.rs"]
+mod refresh;
 mod support;
 
 use axum::{
@@ -141,13 +143,21 @@ impl Lab {
     }
 
     async fn register(&self, confidential: bool) -> (String, Option<String>) {
+        self.registration(confidential, false).await
+    }
+
+    async fn registration(&self, confidential: bool, offline: bool) -> (String, Option<String>) {
+        let mut scopes = vec!["openid", "email", "payments:read", "payments:approve"];
+        if offline {
+            scopes.push("offline_access");
+        }
         let (status, body) = request(
             &self.api,
             "POST",
             &self.clients(),
             Some(json!({
                 "redirect_uri":REDIRECT,"confidential":confidential,"team_id":self.team,
-                "scopes":["openid","email","payments:read","payments:approve"]
+                "scopes":scopes
             })),
             Some(&self.admin),
         )
@@ -156,6 +166,13 @@ impl Lab {
         assert_eq!(
             body["audience"],
             format!("urn:bank:application:{}", self.app)
+        );
+        assert_eq!(
+            body["grant_types"]
+                .as_array()
+                .unwrap()
+                .contains(&json!("refresh_token")),
+            offline
         );
         let secret = body["client_secret"].as_str().map(str::to_owned);
         assert_eq!(secret.is_some(), confidential);
@@ -173,6 +190,9 @@ impl Lab {
             ("code_challenge_method", "S256"),
             ("code_challenge", &challenge),
         ];
+        if scope.contains("offline_access") {
+            params.push(("prompt", "consent"));
+        }
         if scope.contains("openid") {
             params.push(("nonce", "client-nonce"));
         }
@@ -197,6 +217,10 @@ impl Lab {
         let cookie = cookie.split(';').next().unwrap().to_owned();
         let html = read(response).await;
         assert!(html.contains("&lt;app&gt;"));
+        assert_eq!(
+            html.contains("Keep access after you leave"),
+            scope.contains("offline_access")
+        );
         let csrf = html
             .split_once("name=\"csrf\" value=\"")
             .unwrap()

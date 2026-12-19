@@ -59,10 +59,15 @@ pub(super) async fn begin(
         "{}={cookie}; Path=/; HttpOnly; SameSite=Lax; Max-Age=300{secure}",
         cookie_name(issuer)
     );
+    let offline = format!(
+        "<li>Keep access after you leave for up to {} hours, with a 24-hour idle limit</li>",
+        state.config.refresh_token_expiration_days.min(7) * 24
+    );
     let permissions = input
         .scope
         .split(' ')
         .map(|name| match name {
+            "offline_access" => offline.as_str(),
             "openid" => "<li>Identify your account</li>",
             "email" => "<li>Read your email address</li>",
             "payments:read" => "<li>Read payments</li>",

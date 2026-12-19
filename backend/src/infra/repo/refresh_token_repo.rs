@@ -175,6 +175,7 @@ impl RefreshTokenRepository for PgRefreshTokenRepository {
         reason: RevocationReason,
         at: DateTime<Utc>,
     ) -> ServiceResult<u64> {
+        let mut tx = self.pool.begin().await.map_err(to_internal)?;
         let result = sqlx::query(
             "UPDATE refresh_tokens
                 SET revoked_at = $2, revoked_reason = $3
@@ -184,11 +185,20 @@ impl RefreshTokenRepository for PgRefreshTokenRepository {
         .bind(user_id)
         .bind(at)
         .bind(reason.as_str())
-        .execute(&self.pool)
+        .execute(&mut *tx)
         .await
         .map_err(to_internal)?;
 
-        Ok(result.rows_affected())
+        let delegated = sqlx::query(
+            "UPDATE oauth_sessions SET revoked_reason=$2 WHERE user_id=$1 AND revoked_reason IS NULL",
+        )
+        .bind(user_id)
+        .bind(reason.as_str())
+        .execute(&mut *tx)
+        .await
+        .map_err(to_internal)?;
+        tx.commit().await.map_err(to_internal)?;
+        Ok(result.rows_affected() + delegated.rows_affected())
     }
 
     async fn list_for_user(&self, user_id: Uuid) -> ServiceResult<Vec<RefreshTokenRecord>> {

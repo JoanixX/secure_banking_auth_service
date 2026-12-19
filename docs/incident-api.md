@@ -42,16 +42,18 @@ administrator's TOTP or restore previously revoked sessions.
 
 ## Timing and storage
 
-- A confirmed refresh reuse handling event revokes its family immediately.
-  When there is exactly one team assignment it also opens a review if none
-  is live. Ambiguous scopes remain in the revocation audit for investigation.
+- Reuse of a spent refresh credential revokes its family immediately.
+  First-party reuse opens a review only with exactly one team assignment.
+  [OAuth refresh](oidc.md#optional-offline-access) uses the client's registered
+  team and requires a current assignment there. Each path preserves a live
+  case and records the revocation even if no manager can be identified.
   Login bursts and invalid codes remain warning signals.
 - The manager has ten minutes. A worker checks for due cases every second.
   Authenticated case operations also advance timers transactionally. The
   voting period ends 24 hours after the original deadline. Late processing
   never extends that window. No votes can suspend an empty electorate.
 - At escalation, freeze active non-subject members who joined before the
-  report and still have a live refresh family established before it. Rotation
+  report and still have a live first-party refresh family established before it. Rotation
   preserves family age. Leaving and rejoining invalidates eligibility.
   Each accepted vote remains counted. Suspension requires strictly more than
   25 percent. For four eligible people this requires two votes, for 17 it

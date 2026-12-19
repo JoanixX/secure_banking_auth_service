@@ -12,7 +12,8 @@ use uuid::Uuid;
 use super::{current, Failure};
 use crate::{
     api::state::AppState,
-    domain::oidc::{audience, digest, verifier_valid, Access, LIFETIME},
+    domain::oidc::{audience, digest, verifier_valid, Access, Grant, LIFETIME},
+    infra::oidc::Client,
 };
 
 #[derive(Deserialize)]
@@ -20,9 +21,19 @@ use crate::{
 pub(super) struct Exchange {
     grant_type: String,
     client_id: Option<Uuid>,
-    redirect_uri: String,
-    code: String,
-    code_verifier: String,
+    redirect_uri: Option<String>,
+    code: Option<String>,
+    code_verifier: Option<String>,
+    refresh_token: Option<String>,
+    scope: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Revocation {
+    client_id: Option<Uuid>,
+    token: String,
+    token_type_hint: Option<String>,
 }
 
 fn credential<'a>(headers: &'a HeaderMap, scheme: &str) -> Option<&'a str> {
@@ -46,50 +57,164 @@ fn identify(headers: &HeaderMap, id: Option<Uuid>) -> Option<(Uuid, Option<Strin
     Some((client, Some(secret.to_owned())))
 }
 
+async fn authenticate_client(
+    state: &AppState,
+    headers: &HeaderMap,
+    client_id: Option<Uuid>,
+) -> Result<Client, Failure> {
+    let (id, secret) = identify(headers, client_id).ok_or(Failure("invalid_client"))?;
+    state
+        .oidc
+        .client(id)
+        .await?
+        .filter(|c| c.accepts(secret.as_deref()))
+        .ok_or(Failure("invalid_client"))
+}
+
+pub(super) async fn revoke(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    body: Result<Form<Revocation>, axum::extract::rejection::FormRejection>,
+) -> Result<StatusCode, Failure> {
+    let Form(input) = body.map_err(|_| Failure("invalid_request"))?;
+    let client = authenticate_client(&state, &headers, input.client_id).await?;
+    if input.token.is_empty() {
+        return Err(Failure("invalid_request"));
+    }
+    if input.token_type_hint.as_deref() == Some("access_token") {
+        return Err(Failure("unsupported_token_type"));
+    }
+    state
+        .oidc
+        .revoke_refresh(&state.config.oidc_issuer, client.id, &input.token)
+        .await?;
+    // Unknown, foreign and already revoked credentials get the same response.
+    Ok(StatusCode::OK)
+}
+
 pub(super) async fn exchange(
     State(state): State<AppState>,
     headers: HeaderMap,
     body: Result<Form<Exchange>, axum::extract::rejection::FormRejection>,
 ) -> Result<Json<Value>, Failure> {
     let Form(input) = body.map_err(|_| Failure("invalid_request"))?;
-    if input.grant_type != "authorization_code" {
+    if !matches!(
+        input.grant_type.as_str(),
+        "authorization_code" | "refresh_token"
+    ) {
         return Err(Failure("unsupported_grant_type"));
     }
-    let (id, secret) = identify(&headers, input.client_id).ok_or(Failure("invalid_client"))?;
-    let client = state
-        .oidc
-        .client(id)
-        .await?
-        .filter(|c| c.accepts(secret.as_deref()))
-        .ok_or(Failure("invalid_client"))?;
-    if client.redirect_uri != input.redirect_uri
-        || !verifier_valid(&input.code_verifier)
-        || input.code.len() != 43
-    {
+    let client = authenticate_client(&state, &headers, input.client_id).await?;
+    if input.grant_type == "refresh_token" {
+        if input.code.is_some() || input.redirect_uri.is_some() || input.code_verifier.is_some() {
+            return Err(Failure("invalid_request"));
+        }
+        let raw = input.refresh_token.ok_or(Failure("invalid_request"))?;
+        return refresh(&state, &client, &raw, input.scope.as_deref()).await;
+    }
+    if input.refresh_token.is_some() || input.scope.is_some() {
+        return Err(Failure("invalid_request"));
+    }
+    let (Some(redirect), Some(verifier), Some(code)) =
+        (input.redirect_uri, input.code_verifier, input.code)
+    else {
+        return Err(Failure("invalid_request"));
+    };
+    if client.redirect_uri != redirect || !verifier_valid(&verifier) || code.len() != 43 {
         return Err(Failure("invalid_grant"));
     }
-    let sid = client.session(&input.code, &digest(&input.code_verifier));
+    let sid = client.session(&code, &digest(&verifier));
     let grant = state
         .oidc
         .redeem(&sid)
         .await?
         .ok_or(Failure("invalid_grant"))?;
     current(&state, &client, &grant, "invalid_grant").await?;
+    let refresh_token = if grant.renewable() {
+        Some(
+            state
+                .oidc
+                .start_family(
+                    &state.config.oidc_issuer,
+                    &client,
+                    &sid,
+                    &grant,
+                    state.config.refresh_token_expiration_days,
+                )
+                .await?
+                .ok_or(Failure("invalid_grant"))?,
+        )
+    } else {
+        None
+    };
+    issue(&state, &client, sid, grant, refresh_token, None).await
+}
+
+async fn refresh(
+    state: &AppState,
+    client: &Client,
+    raw: &str,
+    scope: Option<&str>,
+) -> Result<Json<Value>, Failure> {
+    let family = state
+        .oidc
+        .family(&state.config.oidc_issuer, client.id, raw)
+        .await?
+        .ok_or(Failure("invalid_grant"))?;
+    let grant = &family.grant_data.0;
+    if !grant.renewable() || !state.oidc.live(&family.sid).await? {
+        return Err(Failure("invalid_grant"));
+    }
+    if scope.is_some_and(|requested| requested != grant.scope) {
+        return Err(Failure("invalid_scope"));
+    }
+    current(state, client, grant, "invalid_grant").await?;
+    let successor = state
+        .oidc
+        .rotate_refresh(&family, raw)
+        .await?
+        .ok_or(Failure("invalid_grant"))?;
+    issue(
+        state,
+        client,
+        family.sid,
+        family.grant_data.0,
+        Some(successor),
+        Some(family.expires_at.timestamp()),
+    )
+    .await
+}
+
+async fn issue(
+    state: &AppState,
+    client: &Client,
+    sid: String,
+    grant: Grant,
+    refresh_token: Option<String>,
+    deadline: Option<i64>,
+) -> Result<Json<Value>, Failure> {
     let iat = Utc::now().timestamp();
+    let exp = (iat + LIFETIME).min(deadline.unwrap_or(i64::MAX));
+    if exp <= iat {
+        return Err(Failure("invalid_grant"));
+    }
     let claims = Access {
         aud: audience(client.application_id),
         iss: state.config.oidc_issuer.clone(),
-        client_id: id,
+        client_id: client.id,
         team_id: client.team_id,
         jti: Uuid::new_v4(),
         sid,
         iat,
-        exp: iat + LIFETIME,
+        exp,
         grant,
     };
     let subject = claims.grant.sub;
-    let tokens = state.oidc.keys.issue(claims).await?;
-    tracing::info!(client=%id,%subject,"OAuth code exchanged");
+    let mut tokens = state.oidc.keys.issue(claims).await?;
+    if let Some(raw) = refresh_token {
+        tokens["refresh_token"] = json!(raw);
+    }
+    tracing::info!(client=%client.id,%subject,renewed=deadline.is_some(),"OAuth tokens issued");
     Ok(Json(tokens))
 }
 
@@ -127,6 +252,11 @@ async fn verify_access(
     if claims.aud != audience(client.application_id)
         || claims.team_id != client.team_id
         || !state.oidc.live(&claims.sid).await?
+        || (claims.grant.renewable()
+            && !state
+                .oidc
+                .family_active(&claims.iss, client.id, &claims.sid)
+                .await?)
     {
         return Err(Failure("invalid_token"));
     }

@@ -7,11 +7,12 @@ password plus an operator-provisioned TOTP for `admin` and `super_admin`.
 Other accounts use passwords. Redis limits attempts per normalized account
 and socket peer. See the [login contract](../API.md#administrator-login).
 
-The service issues HS256 access tokens for one configured audience, rotates opaque refresh tokens
+The first-party service issues HS256 access tokens for one configured audience, rotates opaque refresh tokens
 in PostgreSQL and checks endpoint permissions against globally assigned roles.
 Redis stores access-token deny entries, token versions and cached permissions.
-The default access-token lifetime is 15 minutes. The service has no OAuth
-authorization endpoint or OAuth client registry. Application and team grants
+The default first-party access-token lifetime is 15 minutes. The
+[delegated profile](../oidc.md) uses a client registry, S256 PKCE, five-minute
+RS256 access tokens and optional OpenID Connect sign-in. Application and team grants
 are checked directly in PostgreSQL. See the [API](../API.md#application-and-team-access)
 for the implemented delegation contract.
 
@@ -73,6 +74,9 @@ downstream operation.
 
 ## Clients and token lifecycle
 
+The [current contract](../oidc.md) covers interactive grants. The browser
+backend, machine identities and delegated refresh below remain design targets.
+
 1. Register every application with a client ID, allowed redirect URIs, grant
    types, resource audiences and scope ceiling. Use authorization code with
    PKCE (S256) for user delegation. Bind the code to the client, exact redirect
@@ -91,8 +95,7 @@ downstream operation.
    and uses a Secure, HttpOnly session cookie with CSRF protection.
 4. Use client credentials for service identities when needed, with independent
    scope and audience registration and no user refresh token. OAuth describes
-   delegated authorization. User identity interoperability would require a
-   separately scoped OpenID Connect implementation.
+   delegated authorization. The `openid` scope enables user identity in the interactive flow.
 5. Store a digest of each opaque refresh token in PostgreSQL. Bind it to the
    client and session family and apply idle and absolute expiry. Consume the
    presented row and insert one successor atomically. Coordinate refreshes at

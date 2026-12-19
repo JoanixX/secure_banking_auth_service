@@ -161,7 +161,7 @@ impl AuthService {
         Ok(verified)
     }
 
-    async fn authenticate(
+    pub(crate) async fn authenticate(
         &self,
         email: &str,
         password: &str,

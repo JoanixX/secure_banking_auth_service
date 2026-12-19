@@ -2,6 +2,7 @@ pub mod access;
 pub mod admin;
 pub mod auth;
 pub mod incidents;
+pub mod oidc;
 
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::routing::{get, patch, post, put};
@@ -17,10 +18,8 @@ use crate::guard;
 
 /// Assemble the application.
 ///
-/// The split below is the security boundary in one place: `public` is the
-/// complete list of routes reachable without a token, and everything else sits
-/// behind `authenticate`. Adding a route to the wrong group is visible here
-/// rather than buried in a handler.
+/// First-party routes use the shared session guard. Delegated endpoints
+/// have separate credential rules and stay outside URI tracing.
 pub fn build_router(state: AppState) -> Router {
     let public = Router::new()
         .route("/auth/register", post(auth::register))
@@ -37,6 +36,7 @@ pub fn build_router(state: AppState) -> Router {
         .nest("/api/v1", api)
         .layer(cors_layer(&state))
         .layer(TraceLayer::new_for_http())
+        .merge(oidc::routes().with_state(state))
 }
 
 fn authenticated_routes(state: &AppState) -> Router<AppState> {
@@ -97,6 +97,7 @@ fn authenticated_routes(state: &AppState) -> Router<AppState> {
         .merge(administration)
         .merge(access::routes())
         .merge(incidents::routes())
+        .merge(oidc::admin::routes())
         .route_layer(axum::middleware::from_fn_with_state::<
             _,
             _,

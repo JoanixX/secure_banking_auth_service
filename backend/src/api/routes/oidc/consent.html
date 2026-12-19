@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Review access · Banking Identity</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#edf3f3;color:#143339;font:16px/1.5 system-ui,sans-serif}
+main{width:min(94%,30rem);margin:5vh auto;padding:clamp(1.25rem,4vw,2.25rem);background:white;border:1px solid #cedcdc;border-radius:18px;box-shadow:0 18px 50px #12363412}
+header{font-size:.76rem;letter-spacing:.12em;text-transform:uppercase;font-weight:750;color:#086955}
+h1{font-size:1.55rem;line-height:1.2;margin:1.25rem 0 .5rem}
+p{margin:.4rem 0}section{margin:1rem 0;padding:1rem;background:#edf7f4;border-radius:10px;overflow-wrap:anywhere}
+small{display:block;color:#486363}ul{padding-left:1.25rem;margin:.5rem 0}
+label{display:block;font-size:.92rem;font-weight:600;margin-top:1rem}
+input,button{font:inherit;padding:.72rem;border:1px solid #90a9aa;border-radius:8px}
+input{display:block;width:100%;margin-top:.3rem;background:#fcfefe;color:inherit}
+:focus-visible{outline:3px solid #f3b13e;outline-offset:2px}
+footer{display:flex;gap:.6rem;margin-top:1.5rem}
+button{cursor:pointer;background:white;color:#164741;font-weight:650}
+button:first-child{background:#056450;color:white;flex:1;border-color:#056450}
+button:hover{box-shadow:inset 0 0 0 2px #99d9c6}
+</style>
+<main>
+<header>Banking Identity</header>
+<h1>Review access</h1>
+<p>Sign in here to share the permissions below. Your password stays with Banking Identity.</p>
+<section><strong>{{application}}</strong><small>{{callback}}</small>
+<ul>{{permissions}}</ul>{{team}}</section>
+<form method="post" action="/oauth/authorize">
+<input type="hidden" name="csrf" value="{{csrf}}">
+<label>Email<input required type="email" name="email" maxlength="254" autocomplete="username"></label>
+<label>Password<input required type="password" name="password" maxlength="256" autocomplete="current-password"></label>
+<label>Authenticator code <small>Required for administrators</small>
+<input name="totp" inputmode="numeric" pattern="[0-9]{6}" autocomplete="one-time-code"></label>
+<footer><button name="decision" value="allow">Sign in &amp; allow</button>
+<button name="decision" value="deny" formnovalidate>Decline</button></footer>
+</form>
+</main>
+</html>

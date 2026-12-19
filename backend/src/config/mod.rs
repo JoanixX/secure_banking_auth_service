@@ -21,6 +21,7 @@ pub struct Config {
     pub mfa_key: [u8; 32],
     /// Written into `iss` and required on verification.
     pub jwt_issuer: String,
+    pub oidc_issuer: String,
     /// Written into `aud` and required on verification.
     pub jwt_audience: String,
     pub jwt_expiration_minutes: i64,
@@ -58,6 +59,7 @@ impl Config {
             .set_default("jwt_expiration_minutes", 15)?
             .set_default("refresh_token_expiration_days", 7)?
             .set_default("jwt_issuer", "secure-auth-service")?
+            .set_default("oidc_issuer", "http://localhost:3000")?
             .set_default("jwt_audience", "banking-api")?
             .set_default("permission_cache_seconds", 300)?
             .set_default("cors_allowed_origins", "http://localhost:8080")?
@@ -76,6 +78,15 @@ impl Config {
     }
 
     fn validate(&self) -> Result<()> {
+        anyhow::ensure!(
+            !self.oidc_issuer.ends_with('/')
+                && crate::domain::oidc::secure_url(&format!("{}/", self.oidc_issuer))
+                && self
+                    .oidc_issuer
+                    .split_once("://")
+                    .is_some_and(|(_, host)| !host.contains('/')),
+            "AUTH_OIDC_ISSUER must be an HTTPS origin (HTTP allowed on loopback)"
+        );
         // A default or throwaway signing key is the difference between a
         // service that authenticates and one that only appears to, so a short
         // secret stops the process here rather than being discovered later.

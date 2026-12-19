@@ -507,6 +507,11 @@ impl TestApp {
         // The other routes never acquire a connection from this lazy pool.
         let pool = sqlx::PgPool::connect_lazy(&config.database_url).unwrap();
         let state = AppState {
+            oidc: Arc::new(secure_auth_service::infra::oidc::Provider::new(
+                pool.clone(),
+                redis::Client::open(config.redis_url.as_str()).unwrap(),
+                &config.mfa_key,
+            )),
             incidents: Arc::new(
                 secure_auth_service::infra::repo::incident_repo::PgIncidents(pool.clone()),
             ),
@@ -652,6 +657,7 @@ pub fn test_config(access_ttl_minutes: i64) -> Config {
         jwt_secret: JWT_SECRET.into(),
         mfa_key: [7; 32],
         jwt_issuer: JWT_ISSUER.into(),
+        oidc_issuer: "http://localhost:3000".into(),
         jwt_audience: JWT_AUDIENCE.into(),
         jwt_expiration_minutes: access_ttl_minutes,
         refresh_token_expiration_days: 7,

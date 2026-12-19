@@ -1,7 +1,8 @@
 # API reference
 
-Base URL in local development: `http://localhost:3000`. All request and response
-bodies are JSON.
+Local development uses `http://localhost:3000`. The first-party API uses JSON.
+See the [OAuth and OpenID Connect contract](oidc.md) for the separate browser
+flow, form encoding, discovery, client administration and delegated bearers.
 
 Authenticated endpoints expect the access token in an `Authorization` header:
 
@@ -218,7 +219,8 @@ A new assignment starts with `none`. A viewer can read and an approver can
 read and approve. Management alone grants no payment privileges. A check
 answers only for the caller at the time of the request. Payment execution,
 batch ownership and separation of duties belong to the resource service.
-These application IDs are independent of OAuth client registration. Run the
+Each [registered OAuth client](oidc.md) belongs to one application.
+An application ID also identifies the resource audience. Run the
 [delegation walkthrough](scoped-access.http) with one super administrator
 and two invited users.
 

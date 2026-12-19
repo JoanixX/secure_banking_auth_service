@@ -8,6 +8,10 @@ that has already been granted.
 [![CI](https://github.com/JoanixX/secure_banking_auth_service/actions/workflows/ci.yml/badge.svg)](https://github.com/JoanixX/secure_banking_auth_service/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 
+For application integration, see the [OAuth 2.0 and OpenID Connect guide](docs/oidc.md).
+The private API now handles authorization codes with S256 PKCE, explicit consent,
+RS256 signing, discovery, UserInfo and live payment permission checks.
+
 ## Run the portfolio demo
 
 Use the [isolated deployment](deploy/README.md) to host the visitor interface
@@ -41,8 +45,8 @@ verification succeeds.
 | --- | --- | --- |
 | Password guessing and enrollment abuse | Argon2id, bounded login hashing, shared account and IP limits, administrator TOTP and one-time invitations. | Verify addresses, protect other endpoints and add phishing-resistant factors. |
 | Refresh theft or replay | Hashed single-use refresh tokens, atomic rotation and family revocation. A concurrent duplicate can terminate the family. | Serialize refresh on the client, require reauthentication on ambiguous replay, and evaluate sender binding before permitting retry recovery. |
-| Access theft and stale decisions | HS256 JWTs, 15-minute default expiry and Redis revocation checks. Missing Redis keys imply no deny entry and a version of zero. | Incident epochs are durable. General Redis revocations still need durable versions and multi-region containment tests. |
-| Cross-application or delegated privilege | Single JWT audience, platform roles and per-team delegation checked in PostgreSQL. | Asymmetric signing, client policies, OAuth authorization code with PKCE and object-level checks in resource services. |
+| Access theft and stale decisions | First-party HS256 JWTs default to 15 minutes. Delegated RS256 JWTs require a live Redis session and expire in five minutes. Missing Redis keys imply no deny entry and a version of zero. | Incident epochs are durable. General Redis revocations still need durable versions and multi-region containment tests. |
+| Cross-application or delegated privilege | Delegated tokens bind client, application audience and scope. Code exchange requires S256 PKCE. Online checks enforce current team grants. | Object-level checks in resource services, client-bound refresh and durable replay protection across failover. |
 | Incident handling and audit | PostgreSQL incident history, a priority test inbox, reauthenticated voting, durable suspension and assisted password recovery. | Independent evidence verification, immutable export, production delivery and formal retention. |
 
 The design work makes the intended controls and rollout gates reviewable.
@@ -349,10 +353,12 @@ insufficient permission, reused refresh token, wrong password, deactivated
 account, unknown permission name.
 
 The integration tests in `backend/tests/adapters_postgres_redis.rs`,
-`backend/tests/login_security.rs`, `backend/tests/incidents.rs` and
+`backend/tests/login_security.rs`, `backend/tests/incidents.rs`,
+`backend/tests/oidc.rs` and
 `backend/tests/scoped_access.rs`
 use real services to check rotation, single-use TOTP under concurrency,
-legacy session rejection, login budgets and delegated access.
+legacy session rejection, login budgets, PKCE redemption races, signing key
+rotation, UserInfo and live delegated access.
 
 ```bash
 docker compose up -d db redis
@@ -375,10 +381,11 @@ do not put it in front of anything that matters.
 
 Specifically:
 
-- **Signing is symmetric (HS256).** Every service holding the secret can mint
-  tokens as well as verify them. An asymmetric scheme is what you would need
-  before distributing verification past a trust boundary, and it is not built.
-- **Throttling covers login, incident proofs and demo runs.** Registration, refresh, password changes
+- **First-party signing stays symmetric (HS256).** Keep that secret inside
+  the service. Delegated tokens use RS256 with overlapping public keys.
+  The private signing key and TOTP storage share a root of trust. Independent
+  managed keys and an emergency withdrawal process remain pending.
+- **Throttling covers login, consent starts, incident proofs and demo runs.** Registration, refresh, password changes
   and other routes still need budgets. The thresholds need load testing.
 - **Audit coverage is partial.** Incident actions and family revocations are
   persisted. Broad policy auditing, export and independent tamper protection
@@ -389,7 +396,7 @@ Specifically:
   bound.
 - **Email delivery and ownership verification are pending.** A code proves
   possession of an invitation. The issuer must verify the recipient separately.
-  Self-service password reset, lost-device recovery, key rotation, WebAuthn
+  Self-service password reset, lost-device recovery, MFA key rotation, WebAuthn
   and MFA for additional roles remain pending. TOTP is vulnerable to phishing.
   The provisioning operator can see the seed and must be trusted.
 - **Nothing here has been load tested.** No throughput or latency figure is

@@ -26,9 +26,9 @@ and no sleeps. A second file, `adapters_postgres_redis.rs`, covers what the
 doubles cannot vouch for — that the SQL is correct and that Redis expiry behaves
 as assumed — and runs against real services in continuous integration.
 
-## Two token types
+## First-party token types
 
-Access tokens are stateless JWTs with a fifteen-minute lifetime. Refresh tokens
+First-party access tokens are JWTs with a fifteen-minute default lifetime. Refresh tokens
 are opaque 32-byte random strings whose authoritative record lives in Postgres.
 
 A JWT can be verified locally against its signature and claims. The middleware
@@ -93,16 +93,21 @@ Storing permissions in the token instead would make both worse: the token grows
 with every grant, and an edit would take up to fifteen minutes to take effect
 with no way to hurry it.
 
-## What was considered and not built
+## Delegated authorization
 
-- **Asymmetric signing (RS256/EdDSA).** HS256 means every service that can
-  verify a token can also mint one. An asymmetric scheme would let peers verify
-  without being able to issue, and is the right answer before verification is
-  distributed past a trust boundary. It is not built here, and the limitation is
-  stated in the README rather than papered over.
-- **Rate limiting on sign-in.** Argon2id makes each guess expensive, but
-  expensive is not the same as bounded. This belongs in front of the service or
-  in a middleware layer and is currently absent.
+The [OAuth and OpenID Connect flow](oidc.md) uses separate routes and a
+dedicated provider adapter. PostgreSQL owns application registration, live
+permissions and the encrypted signing key. Redis owns short-lived browser
+transactions, single-use codes and active delegated sessions. Only the
+issuer receives credentials. Both login flows use the same account and
+source limits, Argon2id worker pool and privileged TOTP policy.
+
+Clients verify RS256 ID tokens with published keys. Online access checks
+also require the correct token type, application audience, current grants
+and session state. The private HS256 secret stays inside the identity service.
+
+## Remaining work
+
 - **Bounded permission propagation.** Instances use the same Redis keys when
   they share a cache. A role edit deletes its key, but a concurrent cache fill
   can repopulate it with stale data. A versioned design needs to prove freshness

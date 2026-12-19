@@ -1759,6 +1759,7 @@ dependencies = [
  "rand",
  "redis",
  "ring",
+ "rsa",
  "serde",
  "serde_json",
  "sha2",
@@ -1772,6 +1773,7 @@ dependencies = [
  "tracing-bunyan-formatter",
  "tracing-log 0.2.0",
  "tracing-subscriber",
+ "url",
  "uuid",
  "validator",
 ]

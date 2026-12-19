@@ -74,8 +74,9 @@ downstream operation.
 
 ## Clients and token lifecycle
 
-The [current contract](../oidc.md) covers interactive grants. The browser
-backend, machine identities and delegated refresh below remain design targets.
+The [current contract](../oidc.md) covers interactive grants, consented
+offline access and refresh revocation. The browser backend, machine identities
+and sender binding below remain design targets.
 
 1. Register every application with a client ID, allowed redirect URIs, grant
    types, resource audiences and scope ceiling. Use authorization code with

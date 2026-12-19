@@ -31,6 +31,7 @@ pub fn routes() -> Router<AppState> {
             get(authorization::begin).post(authorization::decide),
         )
         .route("/oauth/token", post(token::exchange))
+        .route("/oauth/revoke", post(token::revoke))
         .route(
             "/oauth/userinfo",
             get(token::userinfo).post(token::userinfo),
@@ -64,13 +65,15 @@ async fn discovery(State(state): State<AppState>) -> Json<Value> {
         "issuer":issuer,
         "authorization_response_iss_parameter_supported":true,
         "authorization_endpoint":format!("{issuer}/oauth/authorize"),
+        "revocation_endpoint":format!("{issuer}/oauth/revoke"),
+        "revocation_endpoint_auth_methods_supported":["none","client_secret_basic"],
         "token_endpoint":format!("{issuer}/oauth/token"),
         "userinfo_endpoint":format!("{issuer}/oauth/userinfo"),
         "jwks_uri":format!("{issuer}/oauth/jwks"),
         "scopes_supported":SCOPES,
         "response_types_supported":["code"],
         "response_modes_supported":["query"],
-        "grant_types_supported":["authorization_code"],
+        "grant_types_supported":["authorization_code","refresh_token"],
         "code_challenge_methods_supported":["S256"],
         "token_endpoint_auth_methods_supported":["none","client_secret_basic"],
         "subject_types_supported":["public"],

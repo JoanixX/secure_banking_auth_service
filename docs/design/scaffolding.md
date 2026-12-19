@@ -55,25 +55,31 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | `migrations/0007_incidents.sql` | Adds incident state, durable epochs, electorate, audit triggers and outbox. |
 | `migrations/0008_incident_notifications.sql` | Queues notices and opens scoped review on family replay. |
 | `tests/incidents.rs` | Checks voting, recovery, manager review, cross-instance denial and runner isolation. |
+| `src/domain/oidc.rs` | Validates callbacks, scopes and PKCE values and defines grant and access claims. |
+| `migrations/0009_oidc.sql` | Persists client policy and enforces one active signing key. |
+| `src/infra/oidc/keys.rs` | Provisions, wraps and rotates keys, publishes JWKS, signs tokens and verifies access signatures. |
+| `src/infra/oidc/mod.rs` | Stores registrations and atomically consumes transient grants across replicas. |
+| `src/api/routes/oidc/admin.rs` | Restricts client registration, disablement and signing key rotation to super administrators. |
+| `src/api/routes/oidc/consent.html` | Presents the callback, requested permissions and issuer-hosted credential form. |
+| `src/api/routes/oidc/authorization.rs` | Binds browser consent to a pending request and issues the callback code. |
+| `src/api/routes/oidc/token.rs` | Authenticates clients, exchanges codes and enforces bearer type and audience on resources. |
+| `src/api/routes/oidc/mod.rs` | Publishes metadata and checks active identity, revocation and scope eligibility. |
+| `tests/oidc.rs` | Exercises browser transactions, replay, issuer and audience boundaries, rotation and outages. |
 
 ## Proposed files and contracts
 
 The design files in this directory are the scaffolding for future changes.
-These paths describe planned file boundaries for scoped access and incidents.
+These paths describe possible extensions to enrollment, audit and revocation.
 
 | Proposed file under `backend/` | Responsibility and first acceptance check |
 | --- | --- |
-| `src/domain/client.rs` | Client type, audience and allowed scopes. A request cannot exceed the registered grant policy. |
 | `src/core/services/enrollment_service.rs` | Invitation issuance and redemption within the caller's grant ceiling. Concurrent redemption succeeds once. |
-| `src/core/services/authorization_service.rs` | Client-bound code exchange and resource policy decisions. Validate PKCE, grants and object scope at the relevant boundary. |
 | `src/infra/repo/invitation_repo.rs` | Atomic redemption with membership persistence. Test rollback after a failed grant. |
-| `src/infra/repo/client_repo.rs` | Client registration and authorization-code persistence. Consume each code at most once. |
 | `src/infra/repo/audit_repo.rs` | Append audit events and enqueue notifications transactionally. Record denial outcomes without logging credential material. |
 | `src/infra/notifications/email.rs` | Deliver approved templates from outbox entries. Retrying an event must not duplicate the intended notification. |
 | `src/infra/cache/rate_limit.rs` | Extend login budgets to other routes and client identities. Test overlap, concurrency and unavailable Redis. |
 | `src/api/routes/enrollment.rs` | Expose invitation operations through authenticated admin routes and a limited redemption endpoint. |
-| `src/api/routes/oauth.rs` | Expose authorization, token and key-discovery endpoints when their contracts are ready. |
-| `migrations/0009_identity_access.sql` | Add clients, codes, invitation memberships and durable revocation versions. Require a compatibility and backfill review. |
+| `migrations/0010_identity_access.sql` | Add invitation memberships and durable revocation versions. Require a compatibility and backfill review. |
 
 Add durable schema and repository contracts before wiring callers. Backfill
 versions and bound freshness before distributing verification or activating

@@ -1,5 +1,6 @@
 //! Durable client policy and transient, single-use browser grants.
 mod keys;
+mod refresh;
 
 use anyhow::Result;
 use redis::AsyncCommands;
@@ -192,6 +193,8 @@ impl Provider {
         .invoke_async(&mut redis)
         .await?;
         if replay {
+            sqlx::query("UPDATE oauth_sessions SET revoked_reason='code_replay' WHERE sid=$1 AND revoked_reason IS NULL")
+                .bind(sid).execute(&self.pool).await?;
             tracing::warn!(event = "oauth_code_replay", "Delegated session revoked");
         }
         Ok(data.map(|s| serde_json::from_str(&s)).transpose()?)

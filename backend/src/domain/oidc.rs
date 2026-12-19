@@ -8,7 +8,13 @@ use uuid::Uuid;
 
 use super::user::UserRole;
 
-pub const SCOPES: [&str; 4] = ["openid", "email", "payments:read", "payments:approve"];
+pub const SCOPES: [&str; 5] = [
+    "offline_access",
+    "openid",
+    "email",
+    "payments:read",
+    "payments:approve",
+];
 pub const LIFETIME: i64 = 300;
 
 pub fn random_token() -> String {
@@ -47,7 +53,7 @@ pub fn secure_url(value: &str) -> bool {
 }
 
 pub fn valid_scopes(scopes: &[String], team: Option<Uuid>) -> bool {
-    !scopes.is_empty()
+    scopes.iter().any(|s| s != "offline_access")
         && scopes.len() <= SCOPES.len()
         && scopes.iter().enumerate().all(|(i, s)| {
             SCOPES.contains(&s.as_str())
@@ -70,6 +76,7 @@ pub struct Authorization {
     pub state: String,
     pub scope: String,
     pub nonce: Option<String>,
+    pub prompt: Option<String>,
     pub code_challenge: String,
     pub code_challenge_method: String,
 }
@@ -80,6 +87,11 @@ impl Authorization {
             |v: &str| (1..=256).contains(&v.len()) && v.bytes().all(|b| b.is_ascii_graphic());
         self.response_type == "code"
             && opaque(&self.state)
+            && match self.prompt.as_deref() {
+                Some("consent") => true,
+                None => !self.scope.split(' ').any(|v| v == "offline_access"),
+                _ => false,
+            }
             && self.nonce.as_deref().is_none_or(opaque)
             && (self.scope.split(' ').any(|s| s == "openid") == self.nonce.is_some())
             && self.code_challenge_method == "S256"
@@ -90,7 +102,7 @@ impl Authorization {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Grant {
     pub sub: Uuid,
     pub role: UserRole,
@@ -99,6 +111,12 @@ pub struct Grant {
     pub auth_time: i64,
     pub scope: String,
     pub nonce: Option<String>,
+}
+
+impl Grant {
+    pub fn renewable(&self) -> bool {
+        self.scope.split(' ').any(|s| s == "offline_access")
+    }
 }
 
 #[derive(Serialize, Deserialize)]

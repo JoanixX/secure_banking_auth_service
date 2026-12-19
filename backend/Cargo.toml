@@ -39,6 +39,8 @@ redis = { version = "0.27", features = ["tokio-comp"] }
 
 # Security primitives.
 jsonwebtoken = "9"
+rsa = "0.9"
+url = "2"
 argon2 = "0.5"
 ring = "0.17"
 subtle = "2"

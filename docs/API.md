@@ -3,6 +3,8 @@
 Local development uses `http://localhost:3000`. The first-party API uses JSON.
 See the [OAuth and OpenID Connect contract](oidc.md) for the separate browser
 flow, form encoding, discovery, client administration and delegated bearers.
+The [client credentials guide](service-clients.md) covers service registration,
+secret rotation, report scopes and token revocation.
 
 Authenticated endpoints expect the access token in an `Authorization` header:
 

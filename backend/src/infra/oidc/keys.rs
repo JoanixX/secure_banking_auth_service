@@ -16,7 +16,7 @@ use sha2::{Digest, Sha256};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::domain::oidc::Access;
+use crate::domain::{oidc::Access, service_client::ServiceAccess};
 
 pub struct Keys {
     pool: PgPool,
@@ -157,7 +157,33 @@ impl Keys {
         Ok(result)
     }
 
+    pub(crate) async fn sign_service(&self, claims: &ServiceAccess) -> Result<String> {
+        let (kid, key) = self.signer().await?;
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some(kid.to_string());
+        header.typ = Some("at+jwt".into());
+        Ok(encode(&header, claims, &key)?)
+    }
+
+    pub(crate) async fn verify_service(
+        &self,
+        token: &str,
+        issuer: &str,
+        audience: &str,
+    ) -> Result<Option<ServiceAccess>> {
+        self.decode_access(token, issuer, Some(audience)).await
+    }
+
     pub(crate) async fn verify(&self, token: &str, issuer: &str) -> Result<Option<Access>> {
+        self.decode_access(token, issuer, None).await
+    }
+
+    async fn decode_access<T: serde::de::DeserializeOwned>(
+        &self,
+        token: &str,
+        issuer: &str,
+        audience: Option<&str>,
+    ) -> Result<Option<T>> {
         let Ok(header) = decode_header(token) else {
             return Ok(None);
         };
@@ -173,10 +199,14 @@ impl Keys {
         let mut validation = Validation::new(Algorithm::RS256);
         validation.set_issuer(&[issuer]);
         validation.leeway = 0;
-        // Audience depends on the signed client ID. The resource handler
-        // checks it against the live registration before using the grant.
-        validation.validate_aud = false;
-        Ok(decode::<Access>(
+        if let Some(expected) = audience {
+            validation.set_audience(&[expected]);
+        } else {
+            // Delegated resources derive the expected audience from the
+            // live registration after verifying the signed client ID.
+            validation.validate_aud = false;
+        }
+        Ok(decode::<T>(
             token,
             &DecodingKey::from_rsa_components(&n, &e)?,
             &validation,

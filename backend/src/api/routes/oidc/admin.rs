@@ -19,6 +19,7 @@ use crate::{
     core::error::ServiceError,
     domain::{
         oidc::{audience, has, random_token, secure_url, valid_scopes},
+        service_client,
         user::UserRole,
     },
 };
@@ -31,6 +32,18 @@ pub fn routes() -> Router<AppState> {
             post(disable),
         )
         .route("/admin/oidc/keys/rotate", post(rotate))
+        .route(
+            "/admin/applications/:app/service-clients",
+            post(register_service).get(list_services),
+        )
+        .route(
+            "/admin/applications/:app/service-clients/:client/rotate",
+            post(rotate_service),
+        )
+        .route(
+            "/admin/applications/:app/service-clients/:client/disable",
+            post(disable_service),
+        )
 }
 
 #[derive(Deserialize, Validate)]
@@ -120,4 +133,108 @@ async fn rotate(
         .map_err(ServiceError::Internal)?;
     tracing::info!(actor=%caller.user_id,%kid,"OIDC signing key rotated");
     Ok(Json(json!({"kid":kid})))
+}
+
+#[derive(Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+struct ServiceRegistration {
+    #[validate(length(min = 1, max = 100))]
+    name: String,
+    scopes: Vec<String>,
+}
+
+#[derive(Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+struct RotateSecret {
+    #[validate(range(min = 1))]
+    credential_version: i64,
+}
+
+async fn register_service(
+    State(state): State<AppState>,
+    caller: AuthenticatedUser,
+    ApiPath(app): ApiPath<Uuid>,
+    ValidatedJson(input): ValidatedJson<ServiceRegistration>,
+) -> ApiResult<impl IntoResponse> {
+    require_owner(&caller)?;
+    let name = input.name.trim();
+    if name.is_empty()
+        || name.chars().any(char::is_control)
+        || !service_client::valid_policy(&input.scopes)
+    {
+        return Err(ServiceError::Validation("Invalid service name or scopes".into()).into());
+    }
+    let secret = random_token();
+    let id = state
+        .oidc
+        .register_service(caller.user_id, app, name, &input.scopes, &secret)
+        .await
+        .map_err(ServiceError::Internal)?
+        .ok_or_else(|| {
+            ServiceError::Validation("Unknown application or duplicate service name".into())
+        })?;
+    Ok((
+        StatusCode::CREATED,
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "client_id":id,"client_secret":secret,"credential_version":1,
+            "audience":service_client::audience(app),"grant_types":["client_credentials"],
+            "token_endpoint_auth_method":"client_secret_basic","scopes":input.scopes
+        })),
+    ))
+}
+
+async fn list_services(
+    State(state): State<AppState>,
+    caller: AuthenticatedUser,
+    ApiPath(app): ApiPath<Uuid>,
+) -> ApiResult<impl IntoResponse> {
+    require_owner(&caller)?;
+    let services = state
+        .oidc
+        .services(app)
+        .await
+        .map_err(ServiceError::Internal)?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(services)))
+}
+
+async fn rotate_service(
+    State(state): State<AppState>,
+    caller: AuthenticatedUser,
+    ApiPath((app, id)): ApiPath<(Uuid, Uuid)>,
+    ValidatedJson(input): ValidatedJson<RotateSecret>,
+) -> ApiResult<impl IntoResponse> {
+    require_owner(&caller)?;
+    let secret = random_token();
+    let version = state
+        .oidc
+        .rotate_service(caller.user_id, app, id, input.credential_version, &secret)
+        .await
+        .map_err(ServiceError::Internal)?
+        .ok_or_else(|| {
+            ServiceError::Validation("Unknown, disabled or stale service client".into())
+        })?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({
+            "client_id":id,"client_secret":secret,"credential_version":version
+        })),
+    ))
+}
+
+async fn disable_service(
+    State(state): State<AppState>,
+    caller: AuthenticatedUser,
+    ApiPath((app, id)): ApiPath<(Uuid, Uuid)>,
+) -> ApiResult<StatusCode> {
+    require_owner(&caller)?;
+    if !state
+        .oidc
+        .disable_service(caller.user_id, app, id)
+        .await
+        .map_err(ServiceError::Internal)?
+    {
+        return Err(ServiceError::Validation("Unknown or disabled service client".into()).into());
+    }
+    Ok(StatusCode::NO_CONTENT)
 }

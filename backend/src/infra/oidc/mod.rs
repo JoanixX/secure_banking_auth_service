@@ -1,6 +1,7 @@
 //! Durable client policy and transient, single-use browser grants.
 mod keys;
 mod refresh;
+pub(crate) mod services;
 
 use anyhow::Result;
 use redis::AsyncCommands;

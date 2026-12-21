@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Path, State},
+    extract::{ConnectInfo, Path, State},
     http::{header, HeaderMap, StatusCode},
     Form, Json,
 };
@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
-use super::{current, Failure};
+use super::{current, services, Failure};
 use crate::{
     api::state::AppState,
     domain::oidc::{audience, digest, verifier_valid, Access, Grant, LIFETIME},
@@ -36,7 +36,7 @@ pub(super) struct Revocation {
     token_type_hint: Option<String>,
 }
 
-fn credential<'a>(headers: &'a HeaderMap, scheme: &str) -> Option<&'a str> {
+pub(super) fn credential<'a>(headers: &'a HeaderMap, scheme: &str) -> Option<&'a str> {
     let mut values = headers.get_all(header::AUTHORIZATION).iter();
     let (kind, value) = values.next()?.to_str().ok()?.split_once(' ')?;
     (kind.eq_ignore_ascii_case(scheme) && values.next().is_none()).then_some(value)
@@ -77,10 +77,24 @@ pub(super) async fn revoke(
     body: Result<Form<Revocation>, axum::extract::rejection::FormRejection>,
 ) -> Result<StatusCode, Failure> {
     let Form(input) = body.map_err(|_| Failure("invalid_request"))?;
-    let client = authenticate_client(&state, &headers, input.client_id).await?;
     if input.token.is_empty() {
         return Err(Failure("invalid_request"));
     }
+    if let Some((id, Some(secret))) = identify(&headers, input.client_id) {
+        if let Some(service) = state.oidc.service(id).await? {
+            services::revoke(
+                &state,
+                id,
+                &secret,
+                &service,
+                &input.token,
+                input.token_type_hint.as_deref(),
+            )
+            .await?;
+            return Ok(StatusCode::OK);
+        }
+    }
+    let client = authenticate_client(&state, &headers, input.client_id).await?;
     if input.token_type_hint.as_deref() == Some("access_token") {
         return Err(Failure("unsupported_token_type"));
     }
@@ -94,10 +108,31 @@ pub(super) async fn revoke(
 
 pub(super) async fn exchange(
     State(state): State<AppState>,
+    peer: Option<ConnectInfo<std::net::SocketAddr>>,
     headers: HeaderMap,
     body: Result<Form<Exchange>, axum::extract::rejection::FormRejection>,
 ) -> Result<Json<Value>, Failure> {
     let Form(input) = body.map_err(|_| Failure("invalid_request"))?;
+    if input.grant_type == "client_credentials" {
+        if input.redirect_uri.is_some()
+            || input.code.is_some()
+            || input.code_verifier.is_some()
+            || input.refresh_token.is_some()
+        {
+            return Err(Failure("invalid_request"));
+        }
+        let Some((id, Some(secret))) = identify(&headers, input.client_id) else {
+            return Err(Failure("invalid_client"));
+        };
+        return services::issue(
+            &state,
+            peer,
+            id,
+            &secret,
+            input.scope.as_deref().unwrap_or_default(),
+        )
+        .await;
+    }
     if !matches!(
         input.grant_type.as_str(),
         "authorization_code" | "refresh_token"

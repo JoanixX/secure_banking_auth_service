@@ -1,7 +1,8 @@
 //! OAuth endpoints are outside the first-party HS256 middleware. The token
-//! endpoint authenticates the client and resources require a delegated JWT.
+//! endpoint authenticates the client and each resource accepts its own access token profile.
 pub mod admin;
 mod authorization;
+mod services;
 mod token;
 
 use crate::{
@@ -29,6 +30,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/oauth/authorize",
             get(authorization::begin).post(authorization::decide),
+        )
+        .route(
+            "/oauth/applications/:app/reports/:kind",
+            get(services::report),
         )
         .route("/oauth/token", post(token::exchange))
         .route("/oauth/revoke", post(token::revoke))
@@ -61,6 +66,11 @@ pub fn routes() -> Router<AppState> {
 
 async fn discovery(State(state): State<AppState>) -> Json<Value> {
     let issuer = &state.config.oidc_issuer;
+    let scopes = [
+        SCOPES.as_slice(),
+        crate::domain::service_client::SCOPES.as_slice(),
+    ]
+    .concat();
     Json(json!({
         "issuer":issuer,
         "authorization_response_iss_parameter_supported":true,
@@ -70,10 +80,10 @@ async fn discovery(State(state): State<AppState>) -> Json<Value> {
         "token_endpoint":format!("{issuer}/oauth/token"),
         "userinfo_endpoint":format!("{issuer}/oauth/userinfo"),
         "jwks_uri":format!("{issuer}/oauth/jwks"),
-        "scopes_supported":SCOPES,
+        "scopes_supported":scopes,
         "response_types_supported":["code"],
         "response_modes_supported":["query"],
-        "grant_types_supported":["authorization_code","refresh_token"],
+        "grant_types_supported":["authorization_code","refresh_token","client_credentials"],
         "code_challenge_methods_supported":["S256"],
         "token_endpoint_auth_methods_supported":["none","client_secret_basic"],
         "subject_types_supported":["public"],

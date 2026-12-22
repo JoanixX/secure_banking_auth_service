@@ -79,6 +79,18 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | `src/api/routes/oidc/services.rs` | Authenticates machine clients and checks bearer authority for each report. |
 | `tests/oidc/services.rs` | Verifies client separation, rotation races, cross-application denial, revocation, outages and throttling. |
 
+## First-party browser sessions
+
+| File under `backend/` | Responsibility and boundary |
+| --- | --- |
+| `migrations/0012_browser_sessions.sql` | Stores sealed pairs by handle digest and removes them on family revocation. |
+| `src/infra/repo/browser.rs` | Derives keys, checks live credentials and serializes renewals and device withdrawal in PostgreSQL. |
+| `src/api/routes/browser/mod.rs` | Restricts browser requests by origin and CSRF, injects internal bearer credentials and binds the portal routes. |
+| `src/api/routes/browser/account.html` | Defines sign-in, device management, the user directory and confirmation dialog. |
+| `src/api/routes/browser/style.css` | Provides responsive layouts and focus indicators without external resources. |
+| `src/api/routes/browser/app.js` | Keeps CSRF state in memory, renders text safely and submits explicit user actions. |
+| `tests/browser.rs` | Checks two instances against shared storage, including CSRF, renewal, authorization and revocation. |
+
 ## Proposed files and contracts
 
 The design files in this directory are the scaffolding for future changes.

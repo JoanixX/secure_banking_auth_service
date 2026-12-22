@@ -1,0 +1,140 @@
+:root {
+  --ink: #102e30;
+  --muted: #53696e;
+  --line: #dce5e4;
+  --accent: #006856;
+  --red: #ac332c;
+  font: 16px/1.5 system-ui, sans-serif;
+  color: var(--ink);
+  background: #f4f8f7;
+}
+* { box-sizing: border-box }
+[hidden], .symbols, [aria-pressed=false] .slash { display: none !important }
+body, p, h1, h2, ul { margin: 0 }
+p, footer { color: var(--muted); font-size: .94rem; overflow-wrap: anywhere }
+h1, h2 { line-height: 1.15; letter-spacing: -.04em }
+h1 { font-size: clamp(2rem, 4vw, 2.75rem); margin: 12px 0 }
+h2 { font-size: 1.3rem }
+small {
+  color: var(--accent);
+  text-transform: uppercase;
+  font-weight: 700;
+  font-size: .72rem;
+  letter-spacing: .18em;
+}
+button, input { font: inherit; border: 1px solid #c6d3d2; border-radius: 9px; background: white; color: inherit }
+button {
+  cursor: pointer;
+  font-size: .87rem;
+  font-weight: 600;
+  padding: 10px 16px;
+  min-height: 42px;
+  flex-shrink: 0;
+}
+button:hover { background: #eef5f4 }
+button:disabled { opacity: .5; cursor: default }
+:focus-visible { outline: 3px solid #36be98; outline-offset: 3px }
+svg:not(.art,.brand svg) {
+  width: 21px;
+  height: 21px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.brand {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  color: white;
+  font-size: 1.4rem;
+  font-weight: 650;
+  letter-spacing: -.035em;
+}
+.brand svg { width: 36px; height: 36px; color: #95f6ce }
+#entry { min-height: 100svh; display: grid; grid-template-columns: 46% 1fr; background: white }
+aside {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  background: radial-gradient(ellipse at 50% 47%, #164b49, transparent 62%), #08272c;
+  color: white;
+  padding: clamp(30px, 6vh, 72px) 5vw;
+}
+.art { width: 120%; align-self: center; max-height: 60vh; margin: 24px 0 }
+.intro h2 { font-size: clamp(1.7rem, 3vw, 2.5rem) }
+.intro p { color: #bfd8d5; max-width: 36ch; font-size: 1.05rem; margin-top: 12px }
+.login { display: grid; place-items: center; padding: 48px 6vw }
+form { width: min(100%, 400px) }
+label { display: block; font-weight: 600; font-size: .9rem; margin: 24px 0 8px }
+label span { color: var(--muted); font-weight: 400; font-size: .8rem; float: right }
+input { display: block; width: 100%; padding: 0 14px; height: 50px }
+input::placeholder { color: #677e81 }
+.secret { position: relative }
+#password { padding-right: 52px }
+#reveal {
+  position: absolute;
+  inset: 4px 4px 4px auto;
+  display: grid;
+  place-items: center;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  padding: 0 12px;
+}
+.primary {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  color: white;
+  background: var(--accent);
+  width: 100%;
+  border: none;
+  margin-top: 32px;
+  min-height: 52px;
+  font-size: 1rem;
+}
+.primary:hover { background: #004d42 }
+footer { text-align: center; font-size: .82rem; margin-top: 24px }
+#loading { text-align: center; padding: 48px }
+#error:not(:empty), #notice:not(:empty) { margin-top: 16px; font-weight: 500 }
+#error, .danger { color: var(--red) }
+.danger { border-color: #ebcdca }
+.danger:hover { background: #fff5f4 }
+header, .bar, li { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap }
+header { background: #08272c; padding: 18px max(5%, (100% - 880px)/2) }
+#logout { background: transparent; border-color: #578581; color: white }
+#logout:hover { background: #15403f }
+.content { width: min(90%, 880px); margin: 48px auto 80px }
+.panel, dialog {
+  margin-top: 28px;
+  border-radius: 16px;
+  background: white;
+  border: 1px solid var(--line);
+  box-shadow: 0 6px 18px #18413c06;
+}
+.bar, li { padding: 20px 26px }
+ul { list-style: none; padding: 0; border-bottom: 1px solid var(--line) }
+li { border-top: 1px solid var(--line); justify-content: start }
+li > div { flex: 1 1 215px; overflow-wrap: anywhere }
+li p, .bar p { font-size: .84rem }
+li svg { color: var(--accent) }
+.badge { color: var(--accent); background: #dcf7ec; font-size: .8rem; padding: 6px 12px; border-radius: 40px }
+dialog { margin: auto; padding: 28px; width: min(90%, 430px); color: inherit }
+dialog p { margin: 16px 0 28px }
+dialog .bar { padding: 0 }
+dialog::backdrop { background: #03191e9c }
+@media (max-width: 760px) {
+  #entry { display: block }
+  aside { padding: 20px 6vw }
+  .art, .intro { display: none }
+  .login { padding: 40px 6vw }
+  .content { margin-top: 32px }
+  .bar, li { padding: 16px }
+  li > div { flex-basis: 75% }
+  .brand { font-size: 1.17rem }
+  .brand svg { width: 30px }
+  label span { display: inline-block; float: none; margin-left: 6px }
+}

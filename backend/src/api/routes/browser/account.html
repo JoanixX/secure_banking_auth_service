@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Banking ID · Account security</title>
+  <link rel="stylesheet" href="/account/style.css">
+  <script defer src="/account/app.js"></script>
+</head>
+<body>
+  <svg class="symbols" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+    <symbol id="mark" viewBox="0 0 40 40">
+      <path fill="currentColor" d="M20 1 37 10v6L20 7 3 16v-6zM3 20l17-9 17 9v6L20 17 3 26zm0 10 6-3 11 6 11-6 6 3-17 9zM15 24l5-3 5 3-5 3z"/>
+    </symbol>
+    <symbol id="screen" viewBox="0 0 24 24">
+      <rect x="2" y="4" width="20" height="13" rx="2"/><path d="M12 17v4m-5 0h10"/>
+    </symbol>
+  </svg>
+  <main>
+    <div id="entry" hidden>
+      <aside>
+        <div class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>Banking ID</div>
+        <svg class="art" aria-hidden="true" viewBox="-300 -260 600 520">
+          <defs>
+            <linearGradient id="line" x2="0.8" y2="1">
+              <stop stop-color="#d2ffe5"/><stop offset=".7" stop-color="#58dbb3"/><stop offset="1" stop-color="#21a490"/>
+            </linearGradient>
+            <linearGradient id="glass" x2=".2" y2="1">
+              <stop stop-color="#2e8375"/><stop offset="1" stop-color="#073133"/>
+            </linearGradient>
+            <g id="coil" stroke="url(#line)" fill="none" stroke-width=".8">
+              <ellipse rx="242" ry="155"/>
+              <ellipse rx="242" ry="155" transform="rotate(4)"/>
+              <ellipse rx="242" ry="155" transform="rotate(8)"/>
+              <ellipse rx="242" ry="155" transform="rotate(12)"/>
+              <ellipse rx="242" ry="155" transform="rotate(16)"/>
+            </g>
+          </defs>
+          <g opacity=".58">
+            <use href="#coil"/><use href="#coil" transform="rotate(20)"/>
+            <use href="#coil" transform="rotate(40)"/><use href="#coil" transform="rotate(60)"/>
+            <use href="#coil" transform="rotate(80)"/><use href="#coil" transform="rotate(100)"/>
+            <use href="#coil" transform="rotate(120)"/><use href="#coil" transform="rotate(140)"/>
+            <use href="#coil" transform="rotate(160)"/>
+          </g>
+          <circle r="130" fill="none" stroke="#95efca" stroke-dasharray="1 7"/>
+          <path d="M0-95Q34-69 81-62V-5Q78 67 0 100Q-78 67-81-5V-62Q-34-69 0-95Z" fill="url(#glass)" stroke="url(#line)" stroke-width="3"/>
+          <path d="M0-80Q32-57 68-52V-5Q66 55 0 86Q-66 55-68-5V-52Q-32-57 0-80Z" stroke="#89efbc" fill="none"/>
+          <path fill="url(#line)" d="M-8 4a21 21 0 1 1 16 0l6 30h-28z"/>
+        </svg>
+        <div class="intro">
+          <h2>Account security</h2>
+          <p>Review active browsers and sign out of sessions you don’t recognize.</p>
+        </div>
+      </aside>
+      <section class="login">
+        <form id="login" method="post">
+          <small>Identity portal</small>
+          <h1>Sign in</h1>
+          <p>Use the account provided by your administrator.</p>
+          <label for="email">Email address</label>
+          <input id="email" type="email" autocomplete="username" required placeholder="name@company.com">
+          <label for="password">Password</label>
+          <div class="secret">
+            <input id="password" type="password" autocomplete="current-password" required>
+            <button id="reveal" type="button" aria-label="Show password" aria-pressed="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M2 12Q12-3 22 12 12 27 2 12Z"/><circle cx="12" cy="12" r="3"/>
+                <path class="slash" d="M3 3l18 18"/>
+              </svg>
+            </button>
+          </div>
+          <label for="totp">Authenticator code <span>For administrators</span></label>
+          <input id="totp" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="6 digits">
+          <button class="primary">Sign in <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+          <p id="error" role="alert"></p>
+          <footer>Sessions expire after 30 minutes of inactivity.</footer>
+        </form>
+      </section>
+    </div>
+    <div id="account" hidden>
+      <header>
+        <div class="brand"><svg aria-hidden="true"><use href="#mark"/></svg>Banking ID</div>
+        <button id="logout">Sign out</button>
+      </header>
+      <div class="content">
+        <small id="role"></small>
+        <h1>Account security</h1>
+        <p id="identity"></p>
+        <p id="notice" role="status"></p>
+        <section class="panel">
+          <div class="bar"><h2>Active browsers</h2><button id="refresh">Refresh</button></div>
+          <ul id="devices"></ul>
+          <div class="bar">
+            <p>Sessions end after 30 minutes idle or 12 hours total.</p>
+            <button class="danger" id="all">Sign out everywhere</button>
+          </div>
+        </section>
+        <section class="panel" id="admin" hidden>
+          <div class="bar"><h2>User directory</h2><span id="page"></span></div>
+          <ul id="users"></ul>
+          <div class="bar"><button id="prev">Previous</button><button id="next">Next</button></div>
+        </section>
+      </div>
+    </div>
+    <p id="loading" role="status">Checking your session…</p>
+    <noscript>Enable JavaScript to manage your account.</noscript>
+  </main>
+  <dialog aria-labelledby="question">
+    <h2 id="question"></h2>
+    <p id="detail"></p>
+    <div class="bar"><button id="cancel" autofocus>Cancel</button><button class="danger" id="confirm">Confirm</button></div>
+  </dialog>
+</body>
+</html>

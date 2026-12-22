@@ -14,45 +14,6 @@ impl Lab {
     }
 }
 
-async fn submit(
-    router: &Router,
-    path: &str,
-    client: &str,
-    secret: Option<&str>,
-    fields: &[(&str, &str)],
-) -> (StatusCode, Value) {
-    let mut builder =
-        Request::post(path).header("content-type", "application/x-www-form-urlencoded");
-    let mut params = fields.to_vec();
-    if let Some(secret) = secret {
-        builder = builder.header(
-            "authorization",
-            format!(
-                "Basic {}",
-                BASE64.encode(format!("{client}:{secret}").as_bytes())
-            ),
-        );
-    } else {
-        params.push(("client_id", client));
-    }
-    let response = router
-        .clone()
-        .oneshot(builder.body(Body::from(form(&params))).unwrap())
-        .await
-        .unwrap();
-    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-    let status = response.status();
-    let data = read(response).await;
-    (
-        status,
-        if data.is_empty() {
-            Value::Null
-        } else {
-            serde_json::from_str(&data).unwrap()
-        },
-    )
-}
-
 async fn renew(
     router: &Router,
     client: &str,

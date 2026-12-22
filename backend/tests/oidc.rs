@@ -1,5 +1,7 @@
 #[path = "oidc/refresh.rs"]
 mod refresh;
+#[path = "oidc/services.rs"]
+mod services;
 mod support;
 
 use axum::{
@@ -59,6 +61,51 @@ fn form(params: &[(&str, &str)]) -> String {
     form_urlencoded::Serializer::new(String::new())
         .extend_pairs(params)
         .finish()
+}
+
+async fn submit(
+    router: &Router,
+    path: &str,
+    client: &str,
+    secret: Option<&str>,
+    fields: &[(&str, &str)],
+) -> (StatusCode, Value) {
+    let mut builder =
+        Request::post(path).header("content-type", "application/x-www-form-urlencoded");
+    // Give each synthetic client a stable socket peer across replicas and
+    // isolate its Redis budget from other tests using the same database.
+    if let Ok(id) = Uuid::parse_str(client) {
+        let addr = std::net::SocketAddr::from((*id.as_bytes(), 443));
+        builder = builder.extension(axum::extract::ConnectInfo(addr));
+    }
+    let mut params = fields.to_vec();
+    if let Some(secret) = secret {
+        builder = builder.header(
+            "authorization",
+            format!(
+                "Basic {}",
+                BASE64.encode(format!("{client}:{secret}").as_bytes())
+            ),
+        );
+    } else {
+        params.push(("client_id", client));
+    }
+    let response = router
+        .clone()
+        .oneshot(builder.body(Body::from(form(&params))).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let status = response.status();
+    let data = read(response).await;
+    (
+        status,
+        if data.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_str(&data).unwrap()
+        },
+    )
 }
 
 impl Lab {

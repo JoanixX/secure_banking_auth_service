@@ -4,6 +4,7 @@ The private identity API supports OAuth 2.0 authorization codes with S256 PKCE
 and optional rotating refresh tokens. Request `openid` to also receive an ID token. The public portfolio
 runner has no client, consent, token or discovery endpoints. This is a limited
 OpenID Connect profile with explicit consent on each sign-in.
+For service identities see [client credentials](service-clients.md).
 
 ## Client registration
 
@@ -142,7 +143,7 @@ proof of user presence.
   `token=<refresh token>` and optionally `token_type_hint=refresh_token`.
   Authenticate as for exchange. Any generation identifies the family.
   Valid clients receive an empty 200 for unknown, foreign and previously
-  revoked tokens too. The endpoint only supports refresh credentials.
+  revoked tokens too. For browser registrations this endpoint accepts only refresh credentials.
 - Online access and renewal require a live Redis marker and an unrevoked
   PostgreSQL family. Global logout, client disablement, incident suspension
   and permission withdrawal invalidate affected families. Reinstating a
@@ -196,7 +197,7 @@ bindings cannot consume the original grant. Losing Redis state forces fresh
 sign-in. Restoring stale state could restore a consumed code or retired session.
 Single-primary Redis semantics do not establish safety across failover.
 
-The profile omits machine credentials, dynamic registration, SSO cookies,
+The interactive profile omits dynamic registration, SSO cookies,
 silent authentication and certification. A browser backend, sender-bound
 credentials, renewal rate limits, expired-family cleanup, failover testing
 and independent audit export remain separate work. Public clients depend

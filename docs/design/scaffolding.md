@@ -69,6 +69,16 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | `tests/oidc/refresh.rs` | Verifies consent, rotation races, client isolation, outages, deadlines and withdrawal. |
 | `tests/oidc.rs` | Exercises browser transactions, replay, issuer and audience boundaries, rotation and outages. |
 
+## Service identities
+
+| File under `backend/` | Responsibility |
+| --- | --- |
+| `migrations/0011_service_clients.sql` | Creates separate service registrations and an append-only credential and bearer history. |
+| `src/domain/service_client.rs` | Defines the machine subject namespace, audience, scope ceiling and JWT profile. |
+| `src/infra/oidc/services.rs` | Checks secrets, records lifecycle changes and issuance, enforces shared budgets and reads application aggregates. |
+| `src/api/routes/oidc/services.rs` | Authenticates machine clients and checks bearer authority for each report. |
+| `tests/oidc/services.rs` | Verifies client separation, rotation races, cross-application denial, revocation, outages and throttling. |
+
 ## Proposed files and contracts
 
 The design files in this directory are the scaffolding for future changes.
@@ -82,7 +92,7 @@ These paths describe possible extensions to enrollment, audit and revocation.
 | `src/infra/notifications/email.rs` | Deliver approved templates from outbox entries. Retrying an event must not duplicate the intended notification. |
 | `src/infra/cache/rate_limit.rs` | Extend login budgets to other routes and client identities. Test overlap, concurrency and unavailable Redis. |
 | `src/api/routes/enrollment.rs` | Expose invitation operations through authenticated admin routes and a limited redemption endpoint. |
-| `migrations/0011_identity_access.sql` | Add invitation memberships and durable revocation versions. Require a compatibility and backfill review. |
+| `migrations/0012_identity_access.sql` | Add invitation memberships and durable revocation versions. Require a compatibility and backfill review. |
 
 Add durable schema and repository contracts before wiring callers. Backfill
 versions and bound freshness before distributing verification or activating

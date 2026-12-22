@@ -15,6 +15,10 @@ Applications can request [offline access](docs/oidc.md#optional-offline-access)
 with explicit consent. Each refresh rotates a client-bound credential, with
 24 hours of inactivity and an absolute limit of up to seven days.
 
+[Service clients](docs/service-clients.md) can authenticate with OAuth client
+credentials to read application-level access and incident counts. Each service
+has its own scope ceiling, secret version and five-minute bearer tokens.
+
 ## Run the portfolio demo
 
 Use the [isolated deployment](deploy/README.md) to host the visitor interface
@@ -50,6 +54,7 @@ verification succeeds.
 | Refresh theft or replay | Hashed single-use refresh tokens, atomic rotation and family revocation. A concurrent duplicate can terminate the family. | Serialize refresh on the client, require reauthentication on ambiguous replay, and evaluate sender binding before permitting retry recovery. |
 | Access theft and stale decisions | First-party HS256 JWTs default to 15 minutes. Delegated RS256 JWTs require a live Redis session and expire in five minutes. Missing Redis keys imply no deny entry and a version of zero. | Incident epochs are durable. General Redis revocations still need durable versions and multi-region containment tests. |
 | Cross-application or delegated privilege | Delegated tokens bind client, application audience and scope. Code exchange requires S256 PKCE. Online checks enforce current team grants and durable offline session revocation. | Object-level checks in resource services, sender binding and durable replay protection across failover. |
+| Service credential theft | Separate service identities, report audiences, issuance budgets, secret rotation and online token revocation. | Sender binding, coordinated rotation without interruption and audit retention. |
 | Incident handling and audit | PostgreSQL incident history, a priority test inbox, reauthenticated voting, durable suspension and assisted password recovery. | Independent evidence verification, immutable export, production delivery and formal retention. |
 
 The design work makes the intended controls and rollout gates reviewable.

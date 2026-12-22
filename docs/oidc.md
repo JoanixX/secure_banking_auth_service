@@ -198,8 +198,10 @@ sign-in. Restoring stale state could restore a consumed code or retired session.
 Single-primary Redis semantics do not establish safety across failover.
 
 The interactive profile omits dynamic registration, SSO cookies,
-silent authentication and certification. A browser backend, sender-bound
-credentials, renewal rate limits, expired-family cleanup, failover testing
+silent authentication and certification. The [account portal](browser-sessions.md)
+uses a first-party cookie. It cannot skip consent or authorize an OAuth
+exchange. Backends for delegated applications, sender-bound credentials,
+renewal rate limits, expired-family cleanup, failover testing
 and independent audit export remain separate work. Public clients depend
 on refresh token possession and rotation for replay detection. A stolen
 credential can be used before the first conflicting exchange.

@@ -77,7 +77,9 @@ downstream operation.
 The [current contract](../oidc.md) covers interactive grants, consented
 offline access and refresh revocation. [Service identities](../service-clients.md)
 use independent registrations with application-specific report audiences.
-The browser backend and sender binding remain design targets.
+The [account portal](../browser-sessions.md) uses a same-origin backend
+for first-party sessions. Its cookie does not authorize delegated requests.
+Sender binding remains a design target.
 
 1. Register every application with a client ID, allowed redirect URIs, grant
    types, resource audiences and scope ceiling. Use authorization code with

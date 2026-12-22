@@ -19,6 +19,11 @@ with explicit consent. Each refresh rotates a client-bound credential, with
 credentials to read application-level access and incident counts. Each service
 has its own scope ceiling, secret version and five-minute bearer tokens.
 
+The private [account portal](docs/browser-sessions.md) at `/account` supports
+administrator MFA, browser session review and revocation. A same-origin
+backend rotates the encrypted token pair on the server. JavaScript receives
+the profile and a CSRF value. The session cookie is HttpOnly.
+
 ## Run the portfolio demo
 
 Use the [isolated deployment](deploy/README.md) to host the visitor interface
@@ -51,6 +56,7 @@ verification succeeds.
 | Threat or requirement | Current behavior | Pending design work |
 | --- | --- | --- |
 | Password guessing and enrollment abuse | Argon2id, bounded login hashing, shared account and IP limits, administrator TOTP and one-time invitations. | Verify addresses, protect other endpoints and add phishing-resistant factors. |
+| Browser session theft or forgery | Secure, HttpOnly, Strict cookie, exact Origin on writes, session-bound CSRF and encrypted server-side tokens. Idle limit of 30 minutes and absolute limit of 12 hours. | Cookie replay and same-origin script abuse remain possible. Isolate keys and test revocation under load. |
 | Refresh theft or replay | Hashed single-use refresh tokens, atomic rotation and family revocation. A concurrent duplicate can terminate the family. | Serialize refresh on the client, require reauthentication on ambiguous replay, and evaluate sender binding before permitting retry recovery. |
 | Access theft and stale decisions | First-party HS256 JWTs default to 15 minutes. Delegated RS256 JWTs require a live Redis session and expire in five minutes. Missing Redis keys imply no deny entry and a version of zero. | Incident epochs are durable. General Redis revocations still need durable versions and multi-region containment tests. |
 | Cross-application or delegated privilege | Delegated tokens bind client, application audience and scope. Code exchange requires S256 PKCE. Online checks enforce current team grants and durable offline session revocation. | Object-level checks in resource services, sender binding and durable replay protection across failover. |
@@ -66,9 +72,11 @@ the cost of reauthentication after a lost response.
 
 ### Refresh reuse and incident review
 
-Refresh tokens are opaque 32-byte random strings, stored only as SHA-256
-digests, and grouped into **families**. A sign-in opens a family; every refresh
-consumes one token and issues its successor in the same family. Each token is
+First-party refresh tokens are opaque 32-byte random strings. The family
+ledger stores SHA-256 digests. The account portal also keeps an encrypted
+copy of its current pair so it can renew the session without exposing tokens
+to the page. A sign-in opens a **family**. Each refresh consumes one token
+and issues its successor in the same family. Each token is
 exchangeable exactly once.
 
 That single-use rule is what turns theft into a detectable event. If an attacker
@@ -264,7 +272,8 @@ is not already registered.
 
 - API: `http://localhost:3000`, routes under `/api/v1`
 - Health: `http://localhost:3000/health`
-- Browser demo: `http://localhost:8080`
+- [Account portal](docs/browser-sessions.md) at `http://localhost:3000/account`
+- API flow demo at `http://localhost:8080`
 - Isolated Mailpit inbox: `http://127.0.0.1:8025`
 
 ### Enroll an administrator
@@ -411,9 +420,10 @@ Specifically:
   claimed anywhere in this repository, because none has been measured.
 - **Private Compose uses a development database password.** Keep this stack
   on loopback. The separate portfolio deployment generates dedicated secrets.
-- **The browser demo is a demonstration, not a reference client.** It keeps
-  tokens in memory in a single page and makes no attempt at the storage and
-  XSS-hardening a real front end would need.
+- **The API flow demo at port 8080 keeps tokens in page memory.** Reserve it
+  for isolated development. The account portal keeps tokens server-side.
+  Each portal request adds database writes, and session keys currently
+  share a root with administrator MFA. Scheduled cleanup is pending.
 
 ## License
 

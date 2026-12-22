@@ -1,6 +1,7 @@
 pub mod access;
 pub mod admin;
 pub mod auth;
+pub mod browser;
 pub mod incidents;
 pub mod oidc;
 
@@ -36,6 +37,7 @@ pub fn build_router(state: AppState) -> Router {
         .nest("/api/v1", api)
         .layer(cors_layer(&state))
         .layer(TraceLayer::new_for_http())
+        .merge(browser::routes(&state).with_state(state.clone()))
         .merge(oidc::routes().with_state(state))
 }
 

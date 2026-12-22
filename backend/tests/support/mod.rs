@@ -43,6 +43,20 @@ pub const JWT_AUDIENCE: &str = "banking-api";
 pub const DEFAULT_EMAIL: &str = "casey@bank.example";
 pub const DEFAULT_PASSWORD: &str = "correct-horse-battery";
 
+pub fn current_code(seed: &str) -> String {
+    use ring::hmac;
+    let key = data_encoding::BASE32.decode(seed.as_bytes()).unwrap();
+    let digest = hmac::sign(
+        &hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &key),
+        &(Utc::now().timestamp() / 30).to_be_bytes(),
+    );
+    let start = usize::from(digest.as_ref()[19] % 16);
+    let number = digest.as_ref()[start..start + 4]
+        .iter()
+        .fold(0u32, |v, b| (v << 8) | u32::from(*b));
+    format!("{:06}", (number & 0x7fff_ffff) % 1_000_000)
+}
+
 // ---------------------------------------------------------------------------
 // In-memory adapters
 // ---------------------------------------------------------------------------
@@ -507,6 +521,12 @@ impl TestApp {
         // The other routes never acquire a connection from this lazy pool.
         let pool = sqlx::PgPool::connect_lazy(&config.database_url).unwrap();
         let state = AppState {
+            browser: Arc::new(
+                secure_auth_service::infra::repo::browser::BrowserStore::new(
+                    pool.clone(),
+                    &config.mfa_key,
+                ),
+            ),
             oidc: Arc::new(secure_auth_service::infra::oidc::Provider::new(
                 pool.clone(),
                 redis::Client::open(config.redis_url.as_str()).unwrap(),

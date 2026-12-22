@@ -6,7 +6,11 @@ flow, form encoding, discovery, client administration and delegated bearers.
 The [client credentials guide](service-clients.md) covers service registration,
 secret rotation, report scopes and token revocation.
 
-Authenticated endpoints expect the access token in an `Authorization` header:
+The [account portal contract](browser-sessions.md#http-contract) covers
+`/account` and `/bff/*`. Its cookie authenticates only the browser backend.
+Browser routes reject client-supplied bearer tokens.
+
+Authenticated `/api/v1` endpoints expect the access token in an `Authorization` header.
 
 ```
 Authorization: Bearer <access_token>

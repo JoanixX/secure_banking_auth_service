@@ -2,7 +2,6 @@
 mod support;
 
 use axum::{body::Body, extract::ConnectInfo, http::Request, Router};
-use chrono::Utc;
 use http_body_util::BodyExt;
 use secure_auth_service::api::routes::build_router;
 use secure_auth_service::core::error::ServiceError;
@@ -14,6 +13,7 @@ use secure_auth_service::{build_state, infra};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::net::{IpAddr, SocketAddr};
+use support::current_code;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -44,20 +44,6 @@ async fn account(pool: &PgPool, role: UserRole) -> User {
         .create(&user)
         .await
         .unwrap()
-}
-
-fn current_code(seed: &str) -> String {
-    use ring::hmac;
-    let key = data_encoding::BASE32.decode(seed.as_bytes()).unwrap();
-    let digest = hmac::sign(
-        &hmac::Key::new(hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &key),
-        &(Utc::now().timestamp() / 30).to_be_bytes(),
-    );
-    let start = usize::from(digest.as_ref()[19] % 16);
-    let number = digest.as_ref()[start..start + 4]
-        .iter()
-        .fold(0u32, |v, b| (v << 8) | u32::from(*b));
-    format!("{:06}", (number & 0x7fff_ffff) % 1_000_000)
 }
 
 async fn login(router: &Router, email: &str, code: Option<&str>) -> (u16, Value) {

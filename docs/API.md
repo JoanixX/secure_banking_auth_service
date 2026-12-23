@@ -9,6 +9,8 @@ secret rotation, report scopes and token revocation.
 The [account portal contract](browser-sessions.md#http-contract) covers
 `/account` and `/bff/*`. Its cookie authenticates only the browser backend.
 Browser routes reject client-supplied bearer tokens.
+The [passkey contract](passkeys.md#http-contract) covers enrollment,
+listing and withdrawal under `/bff/passkeys`.
 
 Authenticated `/api/v1` endpoints expect the access token in an `Authorization` header.
 

@@ -25,9 +25,9 @@ need delegated access should use the [authorization code flow](oidc.md).
    browser session. **Sign out everywhere** also invokes the existing
    account-wide revocation flow, including renewable OAuth sessions.
 5. An administrator with directory access can page through users. Revoking
-   sessions requires a separate permission. The UI hides that action for
-   the current account and for super administrators. The server enforces
-   the existing super administrator target restriction.
+   another user's sessions requires `sessions:revoke` and a registered
+   passkey. Choose **Revoke sessions**, review the email and confirm with
+   your own device. The portal excludes self and super administrator targets.
 6. [Manage passkeys](passkeys.md) with a fresh password check and a new
    administrator TOTP when required. Revoking a passkey ends the sessions
    it opened. Use **Sign out everywhere** for broader withdrawal.
@@ -51,7 +51,8 @@ The page keeps this value in memory. Responses use `Cache-Control: no-store`.
 | `POST /bff/logout` | Current browser | 204 and expired cookie |
 | `POST /bff/logout-all` | Current account | 204 and expired cookie |
 | `GET /bff/admin/users?limit=9&offset=0` | `users:read` | 200 with a page of users |
-| `POST /bff/admin/users/{id}/revoke-sessions` | `sessions:revoke` | 204 |
+| `POST /bff/admin/users/{id}/revoke-sessions/start` | `sessions:revoke` and CSRF | 200 with `transaction` and `publicKey` |
+| `POST /bff/admin/users/{id}/revoke-sessions` | `sessions:revoke`, CSRF and fresh assertion | 204 |
 
 Each device exposes a family UUID, display label, creation time, last use and
 effective expiration. The UUID cannot authenticate a request. A foreign or
@@ -60,6 +61,40 @@ endpoint returns 400. Missing or expired credentials return 401. Origin, CSRF
 and permission failures return 403. Login throttling returns 429. A session
 lookup timeout, failed pair authentication or Redis outage during resumption
 returns 503. Reload after an ambiguous result before attempting another action.
+
+## Administrative step-up
+
+After migration 0015, portal clients must start the challenge with `{}`,
+convert `publicKey` using `PublicKeyCredential.parseRequestOptionsFromJSON`
+and call `navigator.credentials.get({ publicKey })`. Send the result as
+`{transaction, credential: credential.toJSON()}` to the original revocation
+route. Both calls require the same active session, exact Origin, BFF header
+and CSRF token. An empty submission can no longer revoke sessions.
+Sign-in TOTP remains mandatory for administrators. The new device prompt
+provides the additional proof for this operation.
+
+Redis binds each 120-second challenge to the issuer, operator, browser
+family, role, security epoch, action, target and transaction. Starts share
+the [passkey limits](passkeys.md#passwordless-sign-in). A different
+session or target cannot consume a challenge. A matching attempt consumes
+it before signature verification. The server requires user verification
+and a live key belonging to the operator. The device verifies possession
+and user presence. The portal displays the target, so a compromised
+same-origin script could still misrepresent the request.
+
+PostgreSQL checks both accounts, the live browser and the grant under lock.
+It commits the key update, first-party and delegated session withdrawal
+and `passkey.sessions_revoked` together. The audit row identifies the
+operator and target. The transaction UUID is unique evidence for this
+action, even after a Redis restore. This grants no lasting elevation.
+An invalid or spent assertion returns 401. Start again for a new operation.
+
+Redis token version invalidation follows the database commit. A failure
+there can leave access tokens valid after refresh sessions have closed.
+After a timeout or server error check the audit trail and active sessions
+before making another request. A new revocation could affect later logins.
+The [bearer API](API.md#administrative-step-up) has separate proof rules.
+Self-service sign-out and device removal stay available without a passkey.
 
 ## Security and failure boundaries
 

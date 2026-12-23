@@ -138,3 +138,16 @@ dialog::backdrop { background: #03191e9c }
   .brand svg { width: 30px }
   label span { display: inline-block; float: none; margin-left: 6px }
 }
+
+#key-status { padding: 0 26px 20px; font-size: .9rem }
+#key-list:empty { display: none }
+#add-key, #key-confirm:not(.danger) { background: var(--accent); color: white; border-color: transparent }
+#add-key:hover, #key-confirm:not(.danger):hover { background: #004d42 }
+#key-dialog form { width: 100% }
+#key-dialog .bar { margin-top: 26px }
+#key-dialog input { min-width: 0 }
+#code-field p { font-size: .8rem; margin: 8px 0 0 }
+@media (max-width: 760px) {
+  #key-status { padding: 0 16px 16px }
+  #key-dialog { padding: 20px }
+}

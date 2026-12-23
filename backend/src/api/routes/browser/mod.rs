@@ -1,5 +1,6 @@
 //! Same-origin frontend with an explicit allowlist of first-party operations.
 mod passkeys;
+mod passwordless;
 
 use std::{
     net::{Ipv4Addr, SocketAddr},
@@ -61,6 +62,7 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         )
         .route_layer(middleware::from_fn_with_state(state.clone(), identify));
     let api = private
+        .merge(passwordless::routes())
         .route("/login", post(login))
         .layer(DefaultBodyLimit::max(8192))
         .layer(middleware::from_fn_with_state(state.clone(), origin));
@@ -130,10 +132,14 @@ async fn origin(State(state): State<AppState>, req: Request, next: Next) -> Resp
 }
 
 fn handle(headers: &HeaderMap) -> Option<&str> {
+    cookie_value(headers, COOKIE)
+}
+
+fn cookie_value<'a>(headers: &'a HeaderMap, cookie_name: &str) -> Option<&'a str> {
     let mut matches = only(headers, "cookie")?
         .split(';')
         .filter_map(|p| p.trim().split_once('='))
-        .filter(|(name, _)| *name == COOKIE);
+        .filter(|(name, _)| *name == cookie_name);
     let (_, value) = matches.next()?;
     (matches.next().is_none()
         && value.len() == 43

@@ -91,6 +91,17 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | `src/api/routes/browser/app.js` | Keeps CSRF state in memory, renders text safely and submits explicit user actions. |
 | `tests/browser.rs` | Checks two instances against shared storage, including CSRF, renewal, authorization and revocation. |
 
+## WebAuthn registration
+
+| File under `backend/` | Responsibility and boundary |
+| --- | --- |
+| `migrations/0013_passkeys.sql` | Uniqueness, enrollment and withdrawal audit, and automatic retirement on security epoch changes. |
+| `src/infra/passkeys/mod.rs` | Binds WebAuthn to the issuer host, stores temporary state in Redis and verifies registration with the library. |
+| `src/infra/passkeys/repository.rs` | Rechecks the owner and session under lock, serializes changes and limits the fields returned to the browser. |
+| `src/api/routes/browser/passkeys.rs` | Guards management endpoints and requires fresh account proof before adding or revoking credentials. |
+| `tests/browser/passkeys.rs` | Exercises session binding, MFA, concurrency, incident withdrawal and the opt-in loopback browser fixture. |
+| `tests/browser/passkeys.py` | Drives Chromium with a virtual CTAP2 authenticator to check the portal and duplicate responses. |
+
 ## Proposed files and contracts
 
 The design files in this directory are the scaffolding for future changes.

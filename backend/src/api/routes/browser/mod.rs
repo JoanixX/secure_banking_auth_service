@@ -58,7 +58,11 @@ pub fn routes(state: &AppState) -> Router<AppState> {
         )
         .route(
             "/admin/users/:id/revoke-sessions",
-            post(admin::revoke_sessions).route_layer(guard!(state, Permission::SessionsRevoke)),
+            post(passkeys::revoke_sessions).route_layer(guard!(state, Permission::SessionsRevoke)),
+        )
+        .route(
+            "/admin/users/:id/revoke-sessions/start",
+            post(passkeys::start_revocation).route_layer(guard!(state, Permission::SessionsRevoke)),
         )
         .route_layer(middleware::from_fn_with_state(state.clone(), identify));
     let api = private

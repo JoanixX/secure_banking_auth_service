@@ -176,29 +176,9 @@ impl RefreshTokenRepository for PgRefreshTokenRepository {
         at: DateTime<Utc>,
     ) -> ServiceResult<u64> {
         let mut tx = self.pool.begin().await.map_err(to_internal)?;
-        let result = sqlx::query(
-            "UPDATE refresh_tokens
-                SET revoked_at = $2, revoked_reason = $3
-              WHERE user_id = $1
-                AND revoked_at IS NULL",
-        )
-        .bind(user_id)
-        .bind(at)
-        .bind(reason.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(to_internal)?;
-
-        let delegated = sqlx::query(
-            "UPDATE oauth_sessions SET revoked_reason=$2 WHERE user_id=$1 AND revoked_reason IS NULL",
-        )
-        .bind(user_id)
-        .bind(reason.as_str())
-        .execute(&mut *tx)
-        .await
-        .map_err(to_internal)?;
+        let count = revoke_all_in(&mut tx, user_id, reason, at).await?;
         tx.commit().await.map_err(to_internal)?;
-        Ok(result.rows_affected() + delegated.rows_affected())
+        Ok(count)
     }
 
     async fn list_for_user(&self, user_id: Uuid) -> ServiceResult<Vec<RefreshTokenRecord>> {
@@ -212,4 +192,35 @@ impl RefreshTokenRepository for PgRefreshTokenRepository {
 
         rows.iter().map(map_record).collect()
     }
+}
+
+/// Allow a sensitive action to include both ledgers in its own transaction.
+pub(crate) async fn revoke_all_in(
+    conn: &mut sqlx::PgConnection,
+    user_id: Uuid,
+    reason: RevocationReason,
+    at: DateTime<Utc>,
+) -> ServiceResult<u64> {
+    let result = sqlx::query(
+        "UPDATE refresh_tokens
+                SET revoked_at = $2, revoked_reason = $3
+              WHERE user_id = $1
+                AND revoked_at IS NULL",
+    )
+    .bind(user_id)
+    .bind(at)
+    .bind(reason.as_str())
+    .execute(&mut *conn)
+    .await
+    .map_err(to_internal)?;
+
+    let delegated = sqlx::query(
+        "UPDATE oauth_sessions SET revoked_reason=$2 WHERE user_id=$1 AND revoked_reason IS NULL",
+    )
+    .bind(user_id)
+    .bind(reason.as_str())
+    .execute(&mut *conn)
+    .await
+    .map_err(to_internal)?;
+    Ok(result.rows_affected() + delegated.rows_affected())
 }

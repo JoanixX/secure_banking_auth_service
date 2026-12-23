@@ -8,7 +8,7 @@ The direct API and OAuth consent screen retain their existing login flows.
 
 ## Try the portal
 
-1. Use a private instance with SQLx migrations through 0014 and Redis 6.2 or newer
+1. Use a private instance with SQLx migrations through 0015 and Redis 6.2 or newer
    for `GETDEL`. The Compose stack uses Redis 7. Open `/account` on the exact
    `AUTH_OIDC_ISSUER` origin. The default is `http://localhost:3000`.
 2. Sign in with an existing account. Under **Passkeys**, choose **Add passkey**.
@@ -76,6 +76,14 @@ Restart with a new challenge and fresh code. A later failed commit can still
 consume a TOTP step. Throttling returns 429. Unavailable challenge storage
 returns 503. After a lost response check `GET /bff/session` before retrying.
 The portal never submits a password automatically after a failed assertion.
+
+## Verification for sensitive actions
+
+[Revoking another account's sessions](browser-sessions.md#administrative-step-up)
+requires a new assertion from the signed-in operator. Review the target in
+the directory before confirming. The device chooser may offer multiple
+accounts. Only a key registered to the current operator can authorize the
+request. Sign-in and withdrawal challenges cannot be interchanged.
 
 ## HTTP contract
 
@@ -164,6 +172,7 @@ cargo test --locked --test browser -- --include-ignored
 The driver exercises mobile enrollment, desktop listing, cancellation,
 passwordless login, replay and withdrawal. The administrator scenario waits
 for real TOTP windows and checks missing and reused codes before accepting a
-fresh one. The Rust fixture checks audit events and session isolation. A
-virtual authenticator cannot establish compatibility with every physical
-security key or synced provider.
+fresh one. It also cancels a withdrawal, approves one and attempts to
+repeat it after the target signs in again. The Rust fixture checks audit
+events and session isolation. A virtual authenticator cannot establish
+compatibility with every physical security key or synced provider.

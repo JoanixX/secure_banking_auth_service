@@ -62,6 +62,7 @@ verification succeeds.
 | Password guessing and enrollment abuse | Argon2id, bounded login hashing, shared account and IP limits, administrator TOTP and one-time invitations. | Verify addresses, protect other endpoints and reduce reliance on passwords. |
 | Unauthorized credential enrollment | Fresh password and administrator TOTP, single-use WebAuthn state, exact origin, device verification and audited revocation on incident suspension. | Define recovery rules and test physical authenticators. |
 | Passkey assertion replay or device loss | Browser-bound 120-second challenge, atomic Redis consumption, PostgreSQL transaction receipts and revocation of linked sessions. | Test synced providers and define receipt retention. A stolen session cookie remains usable until expiry or withdrawal. |
+| Stolen operator session | Fresh WebAuthn assertion for portal directory revocation. Four sensitive bearer operations require renewed credential checks. | Extend step-up to invitations and delegated access changes. Protect clients against phishing and same-origin script compromise. |
 | Browser session theft or forgery | Secure, HttpOnly, Strict cookie, exact Origin on writes, session-bound CSRF and encrypted server-side tokens. Idle limit of 30 minutes and absolute limit of 12 hours. | Cookie replay and same-origin script abuse remain possible. Isolate keys and test revocation under load. |
 | Refresh theft or replay | Hashed single-use refresh tokens, atomic rotation and family revocation. A concurrent duplicate can terminate the family. | Serialize refresh on the client, require reauthentication on ambiguous replay, and evaluate sender binding before permitting retry recovery. |
 | Access theft and stale decisions | First-party HS256 JWTs default to 15 minutes. Delegated RS256 JWTs require a live Redis session and expire in five minutes. Missing Redis keys imply no deny entry and a version of zero. | Incident epochs are durable. General Redis revocations still need durable versions and multi-region containment tests. |
@@ -154,6 +155,24 @@ requires `users:write` before the service checks the target account.
 Authentication runs before authorization. The global role travels in the JWT.
 The service resolves the role's permissions through Redis and PostgreSQL.
 Application access uses the authenticated subject and live PostgreSQL data.
+
+### Fresh verification for sensitive writes
+
+A moderator can inspect the user directory with a live session. To end
+someone else's sessions in the [portal](docs/browser-sessions.md#administrative-step-up),
+the moderator must confirm the selected account with a registered passkey.
+The proof is valid once for that browser, action and target. PostgreSQL
+commits a unique audit record and session withdrawal together. Redis then
+invalidates issued access tokens. A failure between these steps can leave
+access tokens usable until invalidation or expiry.
+
+**Client migration required.** Apply SQLx migration 0015, refresh cached
+portal pages and update [bearer clients](docs/API.md#administrative-step-up).
+Changing a global role, changing account status, replacing role permissions
+or revoking sessions requires the operator's current password in `proof`.
+Administrators must also provide an unused TOTP. The service grants no
+persistent elevation. These clients still handle phishable credentials.
+Invitation and application-specific grant workflows retain their own rules.
 
 ### Delegate five of seventeen accounts
 

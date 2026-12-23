@@ -30,7 +30,7 @@ return reserve(KEYS[2], 600)
 "#;
 
 #[derive(Serialize, Deserialize)]
-struct PendingLogin {
+struct PendingAssertion {
     state: DiscoverableAuthentication,
     expires: DateTime<Utc>,
 }
@@ -45,7 +45,7 @@ struct ClientContext {
 }
 
 /// Single-use proof. The previous record is compared again in the same
-/// transaction that issues the browser session, including for zero counters.
+/// transaction as the authorized operation, including for zero counters.
 pub(crate) struct VerifiedAssertion {
     user: Uuid,
     key: Uuid,
@@ -55,18 +55,42 @@ pub(crate) struct VerifiedAssertion {
     updated: Passkey,
 }
 
+pub(super) enum Ceremony<'a> {
+    Login(&'a str),
+    RevokeSessions(super::Owner, Uuid),
+}
+
 impl Passkeys {
-    fn login_key(&self, binding: &str, transaction: Uuid) -> String {
-        format!(
-            "passkey:login:v1:{}:{}:{transaction}",
-            digest(&self.origin),
-            digest(binding)
-        )
+    fn assertion_key(&self, purpose: Ceremony<'_>, transaction: Uuid) -> String {
+        let origin = digest(&self.origin);
+        match purpose {
+            Ceremony::Login(binding) => format!(
+                "passkey:login:v1:{origin}:{}:{transaction}",
+                digest(binding)
+            ),
+            Ceremony::RevokeSessions(actor, target) => format!(
+                "passkey:revoke-sessions:v1:{origin}:{}:{}:{}:{}:{target}:{transaction}",
+                actor.user,
+                actor.session,
+                actor.role.as_str(),
+                actor.epoch
+            ),
+        }
     }
 
     pub(crate) async fn begin_login(
         &self,
         binding: &str,
+        peer: IpAddr,
+        secret: &str,
+    ) -> ServiceResult<Value> {
+        self.begin_assertion(Ceremony::Login(binding), peer, secret)
+            .await
+    }
+
+    pub(super) async fn begin_assertion(
+        &self,
+        purpose: Ceremony<'_>,
         peer: IpAddr,
         secret: &str,
     ) -> ServiceResult<Value> {
@@ -80,7 +104,7 @@ impl Passkeys {
             .verifier
             .start_discoverable_authentication()
             .map_err(|_| ServiceError::LoginUnavailable)?;
-        let pending = PendingLogin {
+        let pending = PendingAssertion {
             state,
             expires: Utc::now() + chrono::Duration::seconds(LIFETIME as i64),
         };
@@ -95,7 +119,7 @@ impl Passkeys {
                 .await?;
             if wait == 0 {
                 redis::cmd("SETEX")
-                    .arg(self.login_key(binding, transaction))
+                    .arg(self.assertion_key(purpose, transaction))
                     .arg(LIFETIME)
                     .arg(serialized)
                     .query_async::<()>(&mut conn)
@@ -119,17 +143,27 @@ impl Passkeys {
         transaction: Uuid,
         response: Value,
     ) -> ServiceResult<VerifiedAssertion> {
+        self.verify_assertion(Ceremony::Login(binding), transaction, response)
+            .await
+    }
+
+    pub(super) async fn verify_assertion(
+        &self,
+        purpose: Ceremony<'_>,
+        transaction: Uuid,
+        response: Value,
+    ) -> ServiceResult<VerifiedAssertion> {
         let raw: Option<Vec<u8>> = tokio::time::timeout(Duration::from_secs(2), async {
             let mut conn = self.cache.get_multiplexed_async_connection().await?;
             redis::cmd("GETDEL")
-                .arg(self.login_key(binding, transaction))
+                .arg(self.assertion_key(purpose, transaction))
                 .query_async(&mut conn)
                 .await
         })
         .await
         .map_err(|_| ServiceError::LoginUnavailable)?
         .map_err(|_| ServiceError::LoginUnavailable)?;
-        let pending: PendingLogin =
+        let pending: PendingAssertion =
             serde_json::from_slice(&raw.ok_or(ServiceError::InvalidCredentials)?)
                 .map_err(|_| ServiceError::InvalidCredentials)?;
         let assertion: PublicKeyCredential =
@@ -187,11 +221,10 @@ impl VerifiedAssertion {
         self.user
     }
 
-    pub(crate) async fn commit(
-        self,
+    pub(super) async fn update_key(
+        &self,
         conn: &mut PgConnection,
         user: Uuid,
-        family: Uuid,
     ) -> ServiceResult<()> {
         if self.user != user {
             return Err(ServiceError::InvalidCredentials);
@@ -204,7 +237,7 @@ impl VerifiedAssertion {
         .bind(Json(&self.updated))
         .bind(self.key)
         .bind(user)
-        .bind(self.previous)
+        .bind(&self.previous)
         .bind(self.updated.cred_id())
         .bind(self.expires)
         .execute(&mut *conn)
@@ -213,6 +246,16 @@ impl VerifiedAssertion {
         if changed.rows_affected() != 1 {
             return Err(ServiceError::InvalidCredentials);
         }
+        Ok(())
+    }
+
+    pub(crate) async fn commit(
+        self,
+        conn: &mut PgConnection,
+        user: Uuid,
+        family: Uuid,
+    ) -> ServiceResult<()> {
+        self.update_key(conn, user).await?;
         let receipt = sqlx::query(
             "INSERT INTO passkey_sign_ins(transaction_id,passkey_id,family_id)
              VALUES($1,$2,$3) ON CONFLICT DO NOTHING",

@@ -12,20 +12,27 @@ pub struct ListUsersQuery {
     pub offset: Option<i64>,
 }
 
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateRoleRequest {
     pub role: UserRole,
 }
 
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateStatusRequest {
     pub is_active: bool,
 }
 
-#[derive(Debug, Deserialize, Validate)]
+#[derive(Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
 pub struct ReplacePermissionsRequest {
     pub permissions: Vec<String>,
 }
+
+#[derive(Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+pub struct RevokeSessionsRequest {}
 
 /// A session as an operator sees it. The token digest is not included: an
 /// operator needs to know a session exists and when it was issued, never how to

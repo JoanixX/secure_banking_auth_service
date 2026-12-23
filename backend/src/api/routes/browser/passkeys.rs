@@ -16,11 +16,12 @@ use uuid::Uuid;
 use super::{error, Browser};
 use crate::{
     api::{
-        error::ApiError,
+        error::{ApiError, ApiResult},
         extract::{ApiPath, AuthenticatedUser},
         state::AppState,
     },
-    domain::permission::Permission,
+    core::error::ServiceError,
+    domain::{permission::Permission, user::UserRole},
     guard,
     infra::passkeys::{Failure, Owner, LIMIT},
 };
@@ -74,7 +75,7 @@ struct Start {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Finish {
+pub(super) struct Finish {
     transaction: Uuid,
     credential: Value,
 }
@@ -152,5 +153,60 @@ async fn revoke(
     let owner = owner(&caller, browser);
     verify(&state, owner, proof, peer).await?;
     store.revoke(owner, id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(super) async fn start_revocation(
+    State(state): State<AppState>,
+    Extension(browser): Extension<Browser>,
+    caller: AuthenticatedUser,
+    peer: Option<ConnectInfo<SocketAddr>>,
+    ApiPath(target): ApiPath<Uuid>,
+) -> ApiResult<Json<Value>> {
+    if caller.user_id == target || state.admin.get_user(target).await?.role == UserRole::SuperAdmin
+    {
+        return Err(ServiceError::AccessDenied.into());
+    }
+    let store = state
+        .passkeys
+        .as_ref()
+        .ok_or(ServiceError::LoginUnavailable)?;
+    let ip = peer
+        .map(|p| p.0.ip())
+        .unwrap_or(Ipv4Addr::UNSPECIFIED.into());
+    Ok(Json(
+        store
+            .begin_revocation(
+                owner(&caller, browser),
+                target,
+                ip,
+                &state.config.jwt_secret,
+            )
+            .await?,
+    ))
+}
+
+pub(super) async fn revoke_sessions(
+    State(state): State<AppState>,
+    Extension(browser): Extension<Browser>,
+    caller: AuthenticatedUser,
+    ApiPath(target): ApiPath<Uuid>,
+    Json(input): Json<Finish>,
+) -> ApiResult<StatusCode> {
+    let store = state
+        .passkeys
+        .as_ref()
+        .ok_or(ServiceError::LoginUnavailable)?;
+    store
+        .revoke_sessions(
+            owner(&caller, browser),
+            target,
+            input.transaction,
+            input.credential,
+        )
+        .await?;
+    // The durable withdrawal has committed. Report success only after
+    // short-lived access tokens have been invalidated in Redis as well.
+    state.auth.invalidate_issued_tokens(target).await?;
     Ok(StatusCode::NO_CONTENT)
 }

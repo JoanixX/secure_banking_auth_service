@@ -7,6 +7,10 @@ use secure_auth_service::domain::user::UserRole;
 use serde_json::json;
 use support::{access_token, error_code, refresh_token, TestApp, DEFAULT_EMAIL, DEFAULT_PASSWORD};
 
+fn proof() -> serde_json::Value {
+    json!({"password":"administrator-password","totp":"123456"})
+}
+
 #[tokio::test]
 async fn an_ordinary_user_cannot_reach_an_administrative_route() {
     let app = TestApp::new();
@@ -120,7 +124,7 @@ async fn an_administrator_can_promote_a_user_and_the_new_role_takes_effect() {
         .request(
             "PATCH",
             &format!("/api/v1/admin/users/{subject_id}/role"),
-            Some(json!({ "role": "moderator" })),
+            Some(json!({ "proof":proof(), "role": "moderator" })),
             Some(&access_token(&admin)),
         )
         .await;
@@ -176,7 +180,7 @@ async fn a_role_change_retires_the_tokens_that_still_claim_the_old_role() {
         .request(
             "PATCH",
             &format!("/api/v1/admin/users/{subject_id}/role"),
-            Some(json!({ "role": "user" })),
+            Some(json!({ "proof":proof(), "role": "user" })),
             Some(&access_token(&admin)),
         )
         .await;
@@ -214,7 +218,7 @@ async fn deactivating_an_account_ends_its_sessions_and_blocks_new_ones() {
         .request(
             "PATCH",
             &format!("/api/v1/admin/users/{subject_id}/status"),
-            Some(json!({ "is_active": false })),
+            Some(json!({ "proof":proof(), "is_active": false })),
             Some(&access_token(&admin)),
         )
         .await;
@@ -272,7 +276,7 @@ async fn an_administrator_can_revoke_another_users_sessions() {
         .request(
             "POST",
             &format!("/api/v1/admin/users/{subject_id}/revoke-sessions"),
-            None,
+            Some(json!({"proof":proof()})),
             Some(&access_token(&admin)),
         )
         .await;
@@ -333,7 +337,7 @@ async fn editing_a_role_grant_changes_what_its_holders_may_do() {
         .request(
             "PUT",
             "/api/v1/admin/roles/user/permissions",
-            Some(json!({ "permissions": ["profile:read", "users:read"] })),
+            Some(json!({ "proof":proof(), "permissions": ["profile:read", "users:read"] })),
             Some(&access_token(&admin)),
         )
         .await;
@@ -367,7 +371,7 @@ async fn the_admin_role_cannot_be_stripped_of_the_permission_that_edits_grants()
         .request(
             "PUT",
             "/api/v1/admin/roles/admin/permissions",
-            Some(json!({ "permissions": ["profile:read"] })),
+            Some(json!({ "proof":proof(), "permissions": ["profile:read"] })),
             Some(&access_token(&admin)),
         )
         .await;
@@ -401,7 +405,7 @@ async fn an_unknown_permission_name_is_rejected_rather_than_ignored() {
         .request(
             "PUT",
             "/api/v1/admin/roles/user/permissions",
-            Some(json!({ "permissions": ["profile:read", "users:delete"] })),
+            Some(json!({ "proof":proof(), "permissions": ["profile:read", "users:delete"] })),
             Some(&access_token(&admin)),
         )
         .await;
@@ -427,7 +431,7 @@ async fn an_administrator_cannot_change_their_own_role() {
         .request(
             "PATCH",
             &format!("/api/v1/admin/users/{own_id}/role"),
-            Some(json!({ "role": "user" })),
+            Some(json!({ "proof":proof(), "role": "user" })),
             Some(&access_token(&admin)),
         )
         .await;
@@ -510,4 +514,56 @@ async fn an_out_of_range_page_size_is_clamped_rather_than_refused() {
 
     assert_eq!(status, StatusCode::OK);
     assert!(users.as_array().unwrap().len() <= 100);
+}
+
+#[tokio::test]
+async fn a_valid_bearer_alone_cannot_authorize_sensitive_writes() {
+    let app = TestApp::new();
+    let admin = app
+        .signed_in_as(
+            "root@bank.example",
+            "administrator-password",
+            UserRole::Admin,
+        )
+        .await;
+    let token = access_token(&admin);
+    let user = app.signed_in().await;
+    let id = app.users_id_for(DEFAULT_EMAIL).await.unwrap();
+    let base = format!("/api/v1/admin/users/{id}");
+    for (method, path, change) in [
+        ("PATCH", format!("{base}/role"), json!({"role":"moderator"})),
+        (
+            "PATCH",
+            format!("{base}/status"),
+            json!({"is_active":false}),
+        ),
+        ("POST", format!("{base}/revoke-sessions"), json!({})),
+        (
+            "PUT",
+            "/api/v1/admin/roles/user/permissions".into(),
+            json!({"permissions":[]}),
+        ),
+    ] {
+        let (status, _) = app.request(method, &path, Some(change), Some(&token)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    for invalid in [
+        json!({"password":DEFAULT_PASSWORD,"totp":"123456"}),
+        json!({"password":"administrator-password"}),
+        json!({"password":"administrator-password","totp":"000000"}),
+    ] {
+        let (status, _) = app
+            .request(
+                "POST",
+                &format!("{base}/revoke-sessions"),
+                Some(json!({"proof":invalid})),
+                Some(&token),
+            )
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let (status, _) = app
+        .request("GET", "/api/v1/me", None, Some(&access_token(&user)))
+        .await;
+    assert_eq!(status, StatusCode::OK);
 }

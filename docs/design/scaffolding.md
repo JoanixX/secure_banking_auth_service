@@ -23,7 +23,7 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | `src/infra/security/hashing.rs` | Argon2id password operations. Isolates password-hashing parameters and error handling. |
 | `src/infra/security/token.rs` | JWT issuance and verification, plus refresh-token hashing. Centralizes cryptographic choices and claim validation. |
 | `src/infra/repo/user_repo.rs` | PostgreSQL identity persistence, invitation lifecycle and atomic enrollment. |
-| `src/infra/repo/refresh_token_repo.rs` | PostgreSQL refresh-family storage and atomic rotation. |
+| `src/infra/repo/refresh_token_repo.rs` | Stores refresh families, rotates tokens and shares transaction-aware withdrawal across first-party and delegated sessions. |
 | `src/infra/repo/permission_repo.rs` | Role-grant persistence and Redis permission caching. |
 | `src/infra/cache/revocation.rs` | Redis deny entries and token versions. Keeps cache errors visible to authorization. |
 | `src/infra/db/mod.rs` | Database pool and migration startup. |
@@ -33,7 +33,7 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | `src/api/middleware/auth.rs` | Authenticates the request and checks revocation. |
 | `src/api/middleware/rbac.rs` | Enforces the route's required permission. |
 | `src/api/routes/auth.rs` | Maps public and authenticated auth routes to service calls. |
-| `src/api/routes/admin.rs` | Maps administrative routes to service calls. |
+| `src/api/routes/admin.rs` | Requires fresh caller proof for sensitive bearer writes before dispatch to the administrative service. |
 | `src/api/routes/mod.rs` | Defines the public/protected route split and CORS policy. |
 | `src/config/mod.rs` | Validates deployment configuration. |
 | `src/utils/telemetry.rs` | Structured operational logging. |
@@ -97,14 +97,16 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | --- | --- |
 | `migrations/0013_passkeys.sql` | Uniqueness, enrollment and withdrawal audit, and automatic retirement on security epoch changes. |
 | `migrations/0014_passkey_sign_ins.sql` | Records one receipt per accepted challenge and revokes linked refresh families when a key is retired. |
+| `migrations/0015_revocation_step_up.sql` | Prevents duplicate withdrawal receipts in the append-only security audit. |
 | `src/infra/passkeys/mod.rs` | Binds WebAuthn to the issuer host, stores temporary state in Redis and verifies registration with the library. |
-| `src/infra/passkeys/login.rs` | Limits anonymous challenges, verifies discoverable assertions and commits credential state and receipts with the session. |
+| `src/infra/passkeys/login.rs` | Separates login and revocation challenges, enforces shared limits and verifies discoverable assertions. |
+| `src/infra/passkeys/step_up.rs` | Locks the operator, target, session and grant, then commits credential state, audit evidence and withdrawal together. |
 | `src/infra/passkeys/repository.rs` | Rechecks the owner and session under lock, serializes changes and limits the fields returned to the browser. |
-| `src/api/routes/browser/passkeys.rs` | Guards management endpoints and requires fresh account proof before adding or revoking credentials. |
+| `src/api/routes/browser/passkeys.rs` | Guards credential changes and handles the two requests for administrative session withdrawal. |
 | `src/api/routes/browser/passwordless.rs` | Binds the two login requests with a temporary cookie and routes verified assertions through account and MFA policy. |
 | `tests/browser/passwordless.rs` | Checks challenge privacy, browser binding, expiry, dependency failures and shared limits across replicas. |
 | `tests/browser/passkeys.rs` | Exercises session binding, MFA, concurrency, incident withdrawal and the opt-in loopback browser fixture. |
-| `tests/browser/passkeys.py` | Drives Chromium with a virtual CTAP2 authenticator to check sign-in, replay, administrator TOTP and selective withdrawal. |
+| `tests/browser/passkeys.py` | Drives Chromium with a virtual CTAP2 authenticator to check sign-in, replay, administrator TOTP and both credential and session withdrawal. |
 
 ## Proposed files and contracts
 

@@ -5,7 +5,7 @@ use super::*;
 async fn virtual_authenticator() {
     let lab = Lab::new().await.expect("test services required");
     let user = lab.user(UserRole::User).await;
-    drive_portal(&lab, &user, None).await;
+    drive_portal(&lab, &user, None, None).await;
     check_revocation(&lab, &user).await;
 }
 
@@ -18,7 +18,18 @@ async fn virtual_authenticator_preserves_admin_totp() {
         .provision(&user.email)
         .await
         .unwrap();
-    drive_portal(&lab, &user, Some(seed)).await;
+    let target = lab.user(UserRole::User).await;
+    drive_portal(&lab, &user, Some(seed), Some(target.email)).await;
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM security_audit WHERE actor_id=$1 AND subject_id=$2
+         AND action='passkey.sessions_revoked' AND evidence_id IS NOT NULL",
+    )
+    .bind(user.id)
+    .bind(target.id)
+    .fetch_one(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(receipts, 1);
     let sessions: Vec<bool> = sqlx::query_scalar(
         "SELECT r.mfa_verified FROM refresh_tokens r
          JOIN passkey_sign_ins s USING (family_id) WHERE r.user_id=$1",
@@ -30,7 +41,7 @@ async fn virtual_authenticator_preserves_admin_totp() {
     assert_eq!(sessions, [true]);
 }
 
-async fn drive_portal(lab: &Lab, user: &User, seed: Option<String>) {
+async fn drive_portal(lab: &Lab, user: &User, seed: Option<String>, target: Option<String>) {
     let email = user.email.clone();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://localhost:{}", listener.local_addr().unwrap().port());
@@ -52,6 +63,7 @@ async fn drive_portal(lab: &Lab, user: &User, seed: Option<String>) {
             .arg("tests/browser/passkeys.py")
             .env("PORTAL_TEST_ORIGIN", origin)
             .env("PORTAL_TEST_EMAIL", email)
+            .env("PORTAL_TEST_TARGET", target.unwrap_or_default())
             .env("PORTAL_TEST_SEED", seed.unwrap_or_default())
             .env("PORTAL_TEST_PASSWORD", support::DEFAULT_PASSWORD)
             .status()

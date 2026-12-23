@@ -1,6 +1,8 @@
 //! Browser boundaries with real Postgres, Redis and two application instances.
 #[path = "browser/passkeys.rs"]
 mod passkeys;
+#[path = "browser/passwordless.rs"]
+mod passwordless;
 mod support;
 
 use axum::{

@@ -13,13 +13,55 @@ def codes(seed):
     while True:
         now = int(time.time() // 30)
         if now <= previous:
-            time.sleep((previous + 1) * 30 - time.time() + 0.1)
+            time.sleep(max(0, (previous + 1) * 30 - time.time() + 0.1))
             continue
         previous = now
         tag = hmac.digest(base64.b32decode(seed), now.to_bytes(8, "big"), "sha1")
         offset = tag[-1] & 15
         value = int.from_bytes(tag[offset:offset + 4], "big") & 0x7fffffff
         yield f"{value % 1000000:06d}"
+
+
+def exercise_revocation(browser, page, root, password):
+    target = os.environ["PORTAL_TEST_TARGET"]
+    victim = browser.new_page()
+    victim.goto(root + "/account")
+    victim.fill("#email", target)
+    victim.fill("#password", password)
+    victim.click("#login .primary")
+    expect(victim.locator("#identity")).to_have_text(target)
+    rows = page.locator("#users li").filter(has_text=target)
+    while not rows.count() and page.locator("#next").is_enabled():
+        previous = page.locator("#page").inner_text()
+        page.click("#next")
+        expect(page.locator("#page")).not_to_have_text(previous)
+    button = rows.get_by_role("button", name="Revoke sessions")
+    button.click()
+    expect(page.locator("#detail")).to_contain_text(target)
+    page.click("#cancel")
+    victim.reload()
+    expect(victim.locator("#identity")).to_have_text(target)
+    button.click()
+    with page.expect_response("**/revoke-sessions") as done:
+        page.click("#confirm")
+    assert done.value.status == 204, done.value.status
+    expect(page.locator("#notice")).to_contain_text("Sessions revoked for " + target)
+    victim.reload()
+    expect(victim.locator("#login")).to_be_visible()
+    # A replay must not revoke a later, legitimate login.
+    victim.fill("#email", target)
+    victim.fill("#password", password)
+    victim.click("#login .primary")
+    expect(victim.locator("#identity")).to_have_text(target)
+    request = done.value.request
+    replay = page.request.post(request.url, headers={
+        "Origin": root, "X-BFF": "1",
+        "X-CSRF-Token": request.header_value("x-csrf-token"),
+    }, data=request.post_data_json)
+    assert replay.status == 401
+    victim.reload()
+    expect(victim.locator("#identity")).to_have_text(target)
+    victim.close()
 
 
 def exercise(browser):
@@ -91,6 +133,7 @@ def exercise(browser):
     assert session[0]["value"] != original[0]["value"]
     if seed:
         expect(page.locator("#admin")).to_be_visible()
+        exercise_revocation(browser, page, root, password)
         page.click("#logout")
         expect(page.locator("#login")).to_be_visible()
         return

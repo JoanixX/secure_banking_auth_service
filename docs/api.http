@@ -6,7 +6,7 @@
 # a value from a response, which is what the @name annotations below are for.
 #
 # Follow the README quick start and enroll the local administrator first.
-# The VS Code REST Client prompts for a fresh code at each admin login.
+# The VS Code REST Client prompts for a fresh code at each admin login and protected write.
 # Use a private local variable for other clients. Never save codes here.
 
 @host = http://localhost:3000
@@ -235,11 +235,13 @@ Authorization: Bearer {{admin_token}}
 
 ### 14. Promote a user. This also ends their sessions, because their live
 ### tokens still assert the old role.
+# @prompt totp Enter a new unused six-digit authenticator code
 PATCH {{host}}/api/v1/admin/users/{{user_id}}/role
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
 
 {
+  "proof": {"password": "{{admin_password}}", "totp": "{{totp}}"},
   "role": "moderator"
 }
 
@@ -248,53 +250,69 @@ GET {{host}}/api/v1/admin/users/{{user_id}}/sessions
 Authorization: Bearer {{admin_token}}
 
 ### 16. Force every session of that user closed.
+# @prompt totp Enter a new unused six-digit authenticator code
 POST {{host}}/api/v1/admin/users/{{user_id}}/revoke-sessions
 Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+
+{
+  "proof": {"password": "{{admin_password}}", "totp": "{{totp}}"}
+}
 
 ### 17. Deactivate an account. Sessions end and new sign-ins are refused.
+# @prompt totp Enter a new unused six-digit authenticator code
 PATCH {{host}}/api/v1/admin/users/{{user_id}}/status
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
 
 {
+  "proof": {"password": "{{admin_password}}", "totp": "{{totp}}"},
   "is_active": false
 }
 
 ### 18. Grant a permission to a role at runtime, with no redeploy.
+# @prompt totp Enter a new unused six-digit authenticator code
 PUT {{host}}/api/v1/admin/roles/user/permissions
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
 
 {
+  "proof": {"password": "{{admin_password}}", "totp": "{{totp}}"},
   "permissions": ["profile:read", "users:read"]
 }
 
 ### 19. An unknown permission name is rejected, not silently dropped.
 # Expect 422 validation_failed.
+# @prompt totp Enter a new unused six-digit authenticator code
 PUT {{host}}/api/v1/admin/roles/user/permissions
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
 
 {
+  "proof": {"password": "{{admin_password}}", "totp": "{{totp}}"},
   "permissions": ["profile:read", "users:delete"]
 }
 
 ### 20. The admin role cannot be stripped of the permission that edits grants.
 # Expect 422 validation_failed: removing it would make the grant table
 # unreachable through the API.
+# @prompt totp Enter a new unused six-digit authenticator code
 PUT {{host}}/api/v1/admin/roles/admin/permissions
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
 
 {
+  "proof": {"password": "{{admin_password}}", "totp": "{{totp}}"},
   "permissions": ["profile:read"]
 }
 
 ### 21. Restore the default user grants.
+# @prompt totp Enter a new unused six-digit authenticator code
 PUT {{host}}/api/v1/admin/roles/user/permissions
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
 
 {
+  "proof": {"password": "{{admin_password}}", "totp": "{{totp}}"},
   "permissions": ["profile:read"]
 }

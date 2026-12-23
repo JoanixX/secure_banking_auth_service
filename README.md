@@ -23,6 +23,8 @@ The private [account portal](docs/browser-sessions.md) at `/account` supports
 administrator MFA, browser session review and revocation. A same-origin
 backend rotates the encrypted token pair on the server. JavaScript receives
 the profile and a CSRF value. The session cookie is HttpOnly.
+Users can [register and revoke passkeys](docs/passkeys.md) with fresh account
+proof. Sign-in continues to use passwords and the current TOTP policy.
 
 ## Run the portfolio demo
 
@@ -56,6 +58,7 @@ verification succeeds.
 | Threat or requirement | Current behavior | Pending design work |
 | --- | --- | --- |
 | Password guessing and enrollment abuse | Argon2id, bounded login hashing, shared account and IP limits, administrator TOTP and one-time invitations. | Verify addresses, protect other endpoints and add phishing-resistant factors. |
+| Unauthorized credential enrollment | Fresh password and administrator TOTP, single-use WebAuthn state, exact origin, device verification and audited revocation on incident suspension. | Add assertion verification for sign-in, recovery rules and physical authenticator tests. |
 | Browser session theft or forgery | Secure, HttpOnly, Strict cookie, exact Origin on writes, session-bound CSRF and encrypted server-side tokens. Idle limit of 30 minutes and absolute limit of 12 hours. | Cookie replay and same-origin script abuse remain possible. Isolate keys and test revocation under load. |
 | Refresh theft or replay | Hashed single-use refresh tokens, atomic rotation and family revocation. A concurrent duplicate can terminate the family. | Serialize refresh on the client, require reauthentication on ambiguous replay, and evaluate sender binding before permitting retry recovery. |
 | Access theft and stale decisions | First-party HS256 JWTs default to 15 minutes. Delegated RS256 JWTs require a live Redis session and expire in five minutes. Missing Redis keys imply no deny entry and a version of zero. | Incident epochs are durable. General Redis revocations still need durable versions and multi-region containment tests. |
@@ -371,7 +374,7 @@ account, unknown permission name.
 
 The integration tests in `backend/tests/adapters_postgres_redis.rs`,
 `backend/tests/login_security.rs`, `backend/tests/incidents.rs`,
-`backend/tests/oidc.rs` and
+`backend/tests/oidc.rs`, `backend/tests/browser.rs` and
 `backend/tests/scoped_access.rs`
 use real services to check rotation, single-use TOTP under concurrency,
 legacy session rejection, login budgets, PKCE redemption races, signing key
@@ -413,8 +416,8 @@ Specifically:
   bound.
 - **Email delivery and ownership verification are pending.** A code proves
   possession of an invitation. The issuer must verify the recipient separately.
-  Self-service password reset, lost-device recovery, MFA key rotation, WebAuthn
-  and MFA for additional roles remain pending. TOTP is vulnerable to phishing.
+  Self-service password reset, lost-device recovery, MFA key rotation,
+  passkey sign-in and MFA for additional roles remain pending. TOTP is vulnerable to phishing.
   The provisioning operator can see the seed and must be trusted.
 - **Nothing here has been load tested.** No throughput or latency figure is
   claimed anywhere in this repository, because none has been measured.

@@ -161,6 +161,34 @@ impl AuthService {
         Ok(verified)
     }
 
+    /// Only a verified assertion may select an account for passwordless
+    /// login. Reuse the account budget and mandatory administrator factor.
+    pub(crate) async fn authorize_passkey(
+        &self,
+        assertion: &crate::infra::passkeys::login::VerifiedAssertion,
+        totp: Option<&str>,
+        peer: std::net::IpAddr,
+    ) -> ServiceResult<User> {
+        let user = self
+            .users
+            .find_by_id(assertion.user())
+            .await?
+            .filter(|user| user.is_active)
+            .ok_or(ServiceError::InvalidCredentials)?;
+        self.protection.admit(&user.email, peer).await?;
+        self.require_second_factor(&user, totp).await?;
+        Ok(user)
+    }
+
+    async fn require_second_factor(&self, user: &User, totp: Option<&str>) -> ServiceResult<()> {
+        if user.role.requires_mfa() {
+            self.protection
+                .verify_totp(user.id, totp.unwrap_or_default())
+                .await?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn authenticate(
         &self,
         email: &str,
@@ -195,13 +223,7 @@ impl AuthService {
             return Err(ServiceError::AccountDeactivated);
         }
 
-        let mfa_verified = user.role.requires_mfa();
-        if mfa_verified {
-            self.protection
-                .verify_totp(user.id, totp.unwrap_or_default())
-                .await?;
-        }
-
+        self.require_second_factor(&user, totp).await?;
         Ok(user)
     }
 

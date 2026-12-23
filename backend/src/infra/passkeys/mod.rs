@@ -1,5 +1,6 @@
 //! First-party credential management. Registration state belongs exclusively
 //! to the server. No registration result can create a login session.
+pub(crate) mod login;
 mod repository;
 
 use std::time::Duration;
@@ -15,7 +16,7 @@ use webauthn_rs::prelude::*;
 
 use crate::domain::{oidc::digest, user::UserRole};
 
-const LIFETIME: u64 = 120;
+pub(crate) const LIFETIME: u64 = 120;
 pub const LIMIT: usize = 8;
 
 pub struct Passkeys {

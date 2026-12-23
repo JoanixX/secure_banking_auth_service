@@ -73,6 +73,16 @@
           <label for="totp">Authenticator code <span>For administrators</span></label>
           <input id="totp" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code" placeholder="6 digits">
           <button class="primary">Sign in <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg></button>
+          <div id="passkey-option" hidden>
+            <div class="divider">or</div>
+            <button id="passkey-login" type="button">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <circle cx="8" cy="8" r="4"/><path d="M2 20v-2a6 6 0 0 1 11-3M19 12v8l-2-2 2-2"/>
+                <circle cx="19" cy="9" r="3"/>
+              </svg>
+              Sign in with a passkey
+            </button>
+          </div>
           <p id="error" role="alert"></p>
           <footer>Sessions expire after 30 minutes of inactivity.</footer>
         </form>

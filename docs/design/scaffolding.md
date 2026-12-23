@@ -91,16 +91,20 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | `src/api/routes/browser/app.js` | Keeps CSRF state in memory, renders text safely and submits explicit user actions. |
 | `tests/browser.rs` | Checks two instances against shared storage, including CSRF, renewal, authorization and revocation. |
 
-## WebAuthn registration
+## WebAuthn registration and sign-in
 
 | File under `backend/` | Responsibility and boundary |
 | --- | --- |
 | `migrations/0013_passkeys.sql` | Uniqueness, enrollment and withdrawal audit, and automatic retirement on security epoch changes. |
+| `migrations/0014_passkey_sign_ins.sql` | Records one receipt per accepted challenge and revokes linked refresh families when a key is retired. |
 | `src/infra/passkeys/mod.rs` | Binds WebAuthn to the issuer host, stores temporary state in Redis and verifies registration with the library. |
+| `src/infra/passkeys/login.rs` | Limits anonymous challenges, verifies discoverable assertions and commits credential state and receipts with the session. |
 | `src/infra/passkeys/repository.rs` | Rechecks the owner and session under lock, serializes changes and limits the fields returned to the browser. |
 | `src/api/routes/browser/passkeys.rs` | Guards management endpoints and requires fresh account proof before adding or revoking credentials. |
+| `src/api/routes/browser/passwordless.rs` | Binds the two login requests with a temporary cookie and routes verified assertions through account and MFA policy. |
+| `tests/browser/passwordless.rs` | Checks challenge privacy, browser binding, expiry, dependency failures and shared limits across replicas. |
 | `tests/browser/passkeys.rs` | Exercises session binding, MFA, concurrency, incident withdrawal and the opt-in loopback browser fixture. |
-| `tests/browser/passkeys.py` | Drives Chromium with a virtual CTAP2 authenticator to check the portal and duplicate responses. |
+| `tests/browser/passkeys.py` | Drives Chromium with a virtual CTAP2 authenticator to check sign-in, replay, administrator TOTP and selective withdrawal. |
 
 ## Proposed files and contracts
 

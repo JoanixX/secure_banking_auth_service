@@ -251,6 +251,39 @@ async function loadKeys(role) {
   byId("passkeys").hidden = false;
 }
 
+async function revokeUserSessions(user) {
+  if (!canUsePasskey || !byId("key-list").childElementCount) {
+    byId("notice").textContent = canUsePasskey
+      ? "Add a passkey to your account before revoking another user's sessions."
+      : "Use a compatible browser on a secure connection to verify your passkey.";
+    byId("notice").scrollIntoView({ block: "nearest" });
+    return;
+  }
+  const path = "admin/users/" + user.id + "/revoke-sessions";
+  const start = await request(path + "/start", {});
+  const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(start.publicKey);
+  let credential;
+  try {
+    credential = await navigator.credentials.get({ publicKey });
+  } catch {
+    byId("notice").textContent = "Verification cancelled or unavailable. No sessions were revoked.";
+    byId("notice").scrollIntoView({ block: "nearest" });
+    return;
+  }
+  try {
+    await request(path, { transaction: start.transaction, credential: credential.toJSON() });
+  } catch (error) {
+    if (error.ended || error.code === "invalid_csrf") throw error;
+    byId("notice").textContent = error.code === "invalid_credentials"
+      ? "Verification expired or failed. Start again with your own passkey."
+      : "Revocation could not be confirmed. Check the account before trying again.";
+    byId("notice").scrollIntoView({ block: "nearest" });
+    return;
+  }
+  byId("notice").textContent = "Sessions revoked for " + user.email + ".";
+  byId("notice").scrollIntoView({ block: "nearest" });
+}
+
 async function directory(start) {
   const users = await request("admin/users?limit=" + (pageSize + 1) + "&offset=" + start);
   offset = start;
@@ -258,11 +291,9 @@ async function directory(start) {
   byId("prev").disabled = offset === 0;
   byId("next").disabled = users.length <= pageSize;
   byId("users").replaceChildren(...users.slice(0, pageSize).map(user => {
-    const revoke = () => confirmAction("Revoke sessions?", "End active sessions for " + user.email + "?", async () => {
-      await request("admin/users/" + user.id + "/revoke-sessions", {});
-      byId("notice").textContent = "Sessions revoked for " + user.email + ".";
-      byId("notice").scrollIntoView({ block: "nearest" });
-    });
+    const revoke = () => confirmAction("Revoke sessions?",
+      "End active sessions for " + user.email + "? Confirm with your own passkey.",
+      () => revokeUserSessions(user));
     const allowed = canRevoke && user.role !== "super_admin" && user.id !== selfId;
     const status = user.role.replace("_", " ") + (user.is_active ? " · Active" : " · Inactive");
     return row(user.email, status, allowed ? "Revoke sessions" : "", allowed ? revoke : null);

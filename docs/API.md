@@ -46,12 +46,12 @@ runner exposes only `/health`, `/demo/replay` and `/demo/logout`.
 | GET | `/api/v1/me` | bearer | `profile:read` | — | `200` [Profile](#profile) | `401` `unauthenticated`, `403` `permission_denied` |
 | GET | `/api/v1/admin/users` | bearer | `users:read` | — | `200` [User](#user)`[]` | `403` `permission_denied` |
 | GET | `/api/v1/admin/users/{id}` | bearer | `users:read` | — | `200` [User](#user) | `403` `permission_denied`, `404` `user_not_found` |
-| PATCH | `/api/v1/admin/users/{id}/role` | bearer | `users:write` | `{"role"}` | `200` [User](#user) | `403` `permission_denied`, `404` `user_not_found`, `422` `validation_failed` |
-| PATCH | `/api/v1/admin/users/{id}/status` | bearer | `users:write` | `{"is_active"}` | `200` [User](#user) | `403` `permission_denied`, `404` `user_not_found`, `422` `validation_failed` |
+| PATCH | `/api/v1/admin/users/{id}/role` | bearer | `users:write` | `{"role","proof"}` | `200` [User](#user) | [Proof errors](#administrative-step-up), `403` `permission_denied`, `404` `user_not_found`, `422` `validation_failed` |
+| PATCH | `/api/v1/admin/users/{id}/status` | bearer | `users:write` | `{"is_active","proof"}` | `200` [User](#user) | [Proof errors](#administrative-step-up), `403` `permission_denied`, `404` `user_not_found`, `422` `validation_failed` |
 | GET | `/api/v1/admin/users/{id}/sessions` | bearer | `sessions:read` | — | `200` [Session](#session)`[]` | `403` `permission_denied`, `404` `user_not_found` |
-| POST | `/api/v1/admin/users/{id}/revoke-sessions` | bearer | `sessions:revoke` | — | `204` no body | `403` `permission_denied`, `404` `user_not_found` |
+| POST | `/api/v1/admin/users/{id}/revoke-sessions` | bearer | `sessions:revoke` | `{"proof"}` | `204` no body | [Proof errors](#administrative-step-up), `403` `permission_denied`, `404` `user_not_found` |
 | GET | `/api/v1/admin/roles` | bearer | `roles:read` | — | `200` [RoleGrants](#rolegrants)`[]` | `403` `permission_denied` |
-| PUT | `/api/v1/admin/roles/{role}/permissions` | bearer | `roles:write` | `{"permissions":[…]}` | `204` no body | `403` `permission_denied`, `422` `validation_failed` |
+| PUT | `/api/v1/admin/roles/{role}/permissions` | bearer | `roles:write` | `{"permissions":[…],"proof"}` | `204` no body | [Proof errors](#administrative-step-up), `403` `permission_denied`, `422` `validation_failed` |
 
 `GET /api/v1/admin/users` accepts `limit` (default 50, clamped to 1–100) and
 `offset` (default 0) as query parameters.
@@ -73,6 +73,44 @@ expected shape, or `500` `internal_error`.
 | `new_password` | At least 8 characters. |
 | `role` | Role edits accept `admin`, `moderator`, `user`. Responses can also contain `super_admin`. |
 | `permissions[]` | Each entry must be one of the seven permission names below. An unrecognized name is rejected rather than dropped. |
+
+## Administrative step-up
+
+Four bearer operations require fresh operator proof on every request. These
+are role assignment, account activation or deactivation, session revocation
+and replacement of global role permissions. Include `proof` alongside the
+existing fields. For example, send this body when changing a role.
+
+```json
+{
+  "role": "moderator",
+  "proof": {
+    "password": "<operator password>",
+    "totp": "<new six-digit administrator code>"
+  }
+}
+```
+
+For session revocation send just the outer `proof` field. Omit `totp` for
+roles without mandatory MFA, including a moderator with `sessions:revoke`.
+The service derives the operator from the bearer. Only the caller's own
+credentials can satisfy the check. Each operation needs its original
+permission and still applies the target restrictions. Login or refresh
+never opens a time window for privileged writes.
+
+**Migration** — update clients before enabling these routes. Requests with
+a missing or malformed proof return 400. A rejected password or spent code
+returns 401. Administrator setup or code requirements use the existing
+[login errors](#administrator-login). The same login budgets apply,
+including 429 with `Retry-After` and 503 when the limiter is down. A code
+can be spent even if the subsequent policy check or mutation fails.
+Check the resulting state before retrying with a new code. Never log request
+bodies or store credentials in HTTP examples or shell history.
+
+The [account portal](browser-sessions.md#administrative-step-up) uses
+a separate session-bound WebAuthn contract. These bearer requests carry
+credentials directly and depend on trusted clients and TLS. They provide
+no cryptographic binding between the operator's code and the request body.
 
 ## Administrator login
 

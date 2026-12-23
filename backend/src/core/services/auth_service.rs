@@ -403,7 +403,7 @@ impl AuthService {
     /// Tokens issued after this call carry the new version and are unaffected,
     /// so a sign-in that happens immediately afterwards works — which a
     /// timestamp-based marker could not guarantee.
-    async fn invalidate_issued_tokens(&self, user_id: Uuid) -> ServiceResult<()> {
+    pub(crate) async fn invalidate_issued_tokens(&self, user_id: Uuid) -> ServiceResult<()> {
         self.revocations
             .bump_token_version(user_id, self.refresh_ttl)
             .await

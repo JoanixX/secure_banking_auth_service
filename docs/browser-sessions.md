@@ -27,6 +27,8 @@ need delegated access should use the [authorization code flow](oidc.md).
    sessions requires a separate permission. The UI hides that action for
    the current account and for super administrators. The server enforces
    the existing super administrator target restriction.
+6. [Manage passkeys](passkeys.md) with a fresh password check and a new
+   administrator TOTP when required. Login methods remain unchanged.
 
 ## HTTP contract
 

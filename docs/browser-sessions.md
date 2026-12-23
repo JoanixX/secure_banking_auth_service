@@ -12,9 +12,10 @@ need delegated access should use the [authorization code flow](oidc.md).
    their first sign-in. Use the precise origin in `AUTH_OIDC_ISSUER`, including
    the port. The default uses `http://localhost:3000`. Always use HTTPS outside
    loopback. If a browser rejects Secure cookies on loopback, use local HTTPS.
-2. Visit `/account` and enter an email and password. Administrators also enter
-   a six-digit TOTP. The shared login policy enforces the same source and
-   account budgets across the API, portal and consent screen.
+2. Visit `/account` and enter an email and password or choose
+   [Sign in with a passkey](passkeys.md#passwordless-sign-in) after enrollment.
+   Administrators enter a fresh six-digit TOTP before either action. Both
+   methods share source and account limits once the assertion is verified.
 3. Sign in with the same account in a second browser profile. Refresh the
    first profile's device list. Two tabs in one profile share a cookie.
    The name comes from a limited set of browser and platform labels.
@@ -28,20 +29,23 @@ need delegated access should use the [authorization code flow](oidc.md).
    the current account and for super administrators. The server enforces
    the existing super administrator target restriction.
 6. [Manage passkeys](passkeys.md) with a fresh password check and a new
-   administrator TOTP when required. Login methods remain unchanged.
+   administrator TOTP when required. Revoking a passkey ends the sessions
+   it opened. Use **Sign out everywhere** for broader withdrawal.
 
 ## HTTP contract
 
 All `/bff` requests require `X-BFF: 1` and reject client-supplied authorization
 headers. All POST requests require the exact configured Origin. GET checks
-Origin when supplied. There is no cross-origin credential sharing. Login
-accepts JSON. Other POST requests need the session cookie and the
-`X-CSRF-Token` value returned by `GET /bff/session`. The page keeps this value
-in memory. Responses use `Cache-Control: no-store`.
+Origin when supplied. There is no cross-origin credential sharing. Password
+and passkey login can start without a session. Other POST requests need
+the session cookie and the `X-CSRF-Token` value returned by `GET /bff/session`.
+The page keeps this value in memory. Responses use `Cache-Control: no-store`.
 
 | Method and path | Authorization | Success |
 | --- | --- | --- |
 | `POST /bff/login` | Email, password and optional `totp` | 204 and a new cookie |
+| `POST /bff/passkeys/login/start` | Public challenge request | 200 with options, transaction and temporary cookie |
+| `POST /bff/passkeys/login/finish` | Temporary cookie, transaction, assertion and administrator TOTP when required | 204 and a new session cookie |
 | `GET /bff/session` | `profile:read` | 200 with `profile`, `current`, `devices` and `csrf` |
 | `POST /bff/sessions/{id}/revoke` | Owner of another browser session | 204 |
 | `POST /bff/logout` | Current browser | 204 and expired cookie |

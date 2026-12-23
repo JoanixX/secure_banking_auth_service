@@ -5,6 +5,33 @@ use super::*;
 async fn virtual_authenticator() {
     let lab = Lab::new().await.expect("test services required");
     let user = lab.user(UserRole::User).await;
+    drive_portal(&lab, &user, None).await;
+    check_revocation(&lab, &user).await;
+}
+
+#[tokio::test]
+#[ignore = "requires Python Playwright, Chromium, PostgreSQL and Redis"]
+async fn virtual_authenticator_preserves_admin_totp() {
+    let lab = Lab::new().await.expect("test services required");
+    let user = lab.user(UserRole::Admin).await;
+    let seed = TotpStore::new(lab.pool.clone(), &support::test_config(15).mfa_key)
+        .provision(&user.email)
+        .await
+        .unwrap();
+    drive_portal(&lab, &user, Some(seed)).await;
+    let sessions: Vec<bool> = sqlx::query_scalar(
+        "SELECT r.mfa_verified FROM refresh_tokens r
+         JOIN passkey_sign_ins s USING (family_id) WHERE r.user_id=$1",
+    )
+    .bind(user.id)
+    .fetch_all(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(sessions, [true]);
+}
+
+async fn drive_portal(lab: &Lab, user: &User, seed: Option<String>) {
+    let email = user.email.clone();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://localhost:{}", listener.local_addr().unwrap().port());
     let mut config = support::test_config(15);
@@ -24,7 +51,8 @@ async fn virtual_authenticator() {
         std::process::Command::new("python3")
             .arg("tests/browser/passkeys.py")
             .env("PORTAL_TEST_ORIGIN", origin)
-            .env("PORTAL_TEST_EMAIL", user.email)
+            .env("PORTAL_TEST_EMAIL", email)
+            .env("PORTAL_TEST_SEED", seed.unwrap_or_default())
             .env("PORTAL_TEST_PASSWORD", support::DEFAULT_PASSWORD)
             .status()
             .unwrap()
@@ -33,6 +61,9 @@ async fn virtual_authenticator() {
     .unwrap();
     server.abort();
     assert!(status.success());
+}
+
+async fn check_revocation(lab: &Lab, user: &User) {
     let events: Vec<String> = sqlx::query_scalar(
         "SELECT action FROM security_audit WHERE subject_id=$1 AND actor_id=$1
          AND action LIKE 'passkey.%' ORDER BY sequence",
@@ -41,7 +72,19 @@ async fn virtual_authenticator() {
     .fetch_all(&lab.pool)
     .await
     .unwrap();
-    assert_eq!(events, ["passkey.registered", "passkey.revoked"]);
+    assert_eq!(
+        events,
+        ["passkey.registered", "passkey.signed_in", "passkey.revoked"]
+    );
+    let families: Vec<String> = sqlx::query_scalar(
+        "SELECT r.revoked_reason FROM refresh_tokens r
+         JOIN passkey_sign_ins s USING (family_id) WHERE r.user_id=$1",
+    )
+    .bind(user.id)
+    .fetch_all(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(families, ["passkey_revoked"]);
     let stored: sqlx::types::Json<webauthn_rs::prelude::Passkey> = sqlx::query_scalar(
         "SELECT credential FROM passkeys WHERE user_id=$1 AND revoked_at IS NOT NULL",
     )

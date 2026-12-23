@@ -189,17 +189,22 @@ async function changeKey(key, label, proof) {
       throw error;
     }
   }
-  await refresh();
+  try {
+    await refresh();
+  } catch (error) {
+    if (key && error.ended) return signedOut("Passkey revoked. Sign in again with another method.");
+    throw error;
+  }
   byId("key-status").textContent = key
     ? "Passkey revoked. You can also delete it from your password manager."
-    : "Passkey registered. Keep using your current sign-in method.";
+    : "Passkey registered. You can use it next time you sign in.";
 }
 
 function keyPrompt(key, needsCode) {
   keyForm.reset();
   byId("key-title").textContent = key ? "Revoke passkey?" : "Add a passkey";
   byId("key-description").textContent = key
-    ? "Remove access for “" + key.label + "” on this account. This cannot be undone."
+    ? "Remove access for “" + key.label + "” and sign out browsers that used it. This cannot be undone."
     : "Verify your identity, then follow the prompt from your device or password manager.";
   byId("key-confirm").textContent = key ? "Revoke" : "Continue";
   byId("key-confirm").classList.toggle("danger", Boolean(key));
@@ -242,7 +247,7 @@ async function loadKeys(role) {
     ? "Use a compatible browser on a secure connection to add a passkey."
     : data.passkeys.length >= data.limit
       ? "Passkey limit reached. Revoke a passkey to add another."
-      : "Register a device or password manager. Sign-in still requires your password.";
+      : "Use your device or password manager to sign in without a password.";
   byId("passkeys").hidden = false;
 }
 
@@ -291,6 +296,42 @@ async function logout(path) {
   await request(path, {});
   signedOut();
 }
+
+const canUsePasskey = window.isSecureContext && window.PublicKeyCredential
+  && PublicKeyCredential.parseRequestOptionsFromJSON && PublicKeyCredential.prototype.toJSON
+  && !/^[0-9.]+$|^\[/.test(location.hostname);
+byId("passkey-option").hidden = !canUsePasskey;
+byId("passkey-login").onclick = () => run(async () => {
+  const code = byId("totp");
+  if (!code.reportValidity()) return;
+  const totp = code.value || undefined;
+  byId("login").reset();
+  showPassword(false);
+  const start = await request("passkeys/login/start", {});
+  const publicKey = PublicKeyCredential.parseRequestOptionsFromJSON(start.publicKey);
+  byId("error").textContent = "Choose a passkey on your device.";
+  let credential;
+  try {
+    credential = await navigator.credentials.get({ publicKey });
+  } catch {
+    byId("error").textContent = "Passkey sign-in was cancelled or no matching passkey was available.";
+    return;
+  }
+  try {
+    await request("passkeys/login/finish", {
+      transaction: start.transaction, credential: credential.toJSON(), totp
+    });
+  } catch (error) {
+    if (error.code === "invalid_credentials") {
+      error.message = "Passkey sign-in failed. Check your passkey and any required code, then try again.";
+    } else if (error.code === "mfa_required") {
+      error.message = "Enter a fresh authenticator code, then select Sign in with a passkey again.";
+    }
+    throw error;
+  }
+  byId("error").textContent = "";
+  await refresh();
+});
 
 byId("login").onsubmit = event => {
   event.preventDefault();

@@ -23,8 +23,10 @@ The private [account portal](docs/browser-sessions.md) at `/account` supports
 administrator MFA, browser session review and revocation. A same-origin
 backend rotates the encrypted token pair on the server. JavaScript receives
 the profile and a CSRF value. The session cookie is HttpOnly.
-Users can [register and revoke passkeys](docs/passkeys.md) with fresh account
-proof. Sign-in continues to use passwords and the current TOTP policy.
+With a [registered passkey](docs/passkeys.md#passwordless-sign-in), users
+can sign in to the portal without entering an email or password. Administrators
+still need a fresh TOTP. Adding or revoking a key requires a fresh password
+check. Revocation ends the sessions opened with that key.
 
 ## Run the portfolio demo
 
@@ -57,8 +59,9 @@ verification succeeds.
 
 | Threat or requirement | Current behavior | Pending design work |
 | --- | --- | --- |
-| Password guessing and enrollment abuse | Argon2id, bounded login hashing, shared account and IP limits, administrator TOTP and one-time invitations. | Verify addresses, protect other endpoints and add phishing-resistant factors. |
-| Unauthorized credential enrollment | Fresh password and administrator TOTP, single-use WebAuthn state, exact origin, device verification and audited revocation on incident suspension. | Add assertion verification for sign-in, recovery rules and physical authenticator tests. |
+| Password guessing and enrollment abuse | Argon2id, bounded login hashing, shared account and IP limits, administrator TOTP and one-time invitations. | Verify addresses, protect other endpoints and reduce reliance on passwords. |
+| Unauthorized credential enrollment | Fresh password and administrator TOTP, single-use WebAuthn state, exact origin, device verification and audited revocation on incident suspension. | Define recovery rules and test physical authenticators. |
+| Passkey assertion replay or device loss | Browser-bound 120-second challenge, atomic Redis consumption, PostgreSQL transaction receipts and revocation of linked sessions. | Test synced providers and define receipt retention. A stolen session cookie remains usable until expiry or withdrawal. |
 | Browser session theft or forgery | Secure, HttpOnly, Strict cookie, exact Origin on writes, session-bound CSRF and encrypted server-side tokens. Idle limit of 30 minutes and absolute limit of 12 hours. | Cookie replay and same-origin script abuse remain possible. Isolate keys and test revocation under load. |
 | Refresh theft or replay | Hashed single-use refresh tokens, atomic rotation and family revocation. A concurrent duplicate can terminate the family. | Serialize refresh on the client, require reauthentication on ambiguous replay, and evaluate sender binding before permitting retry recovery. |
 | Access theft and stale decisions | First-party HS256 JWTs default to 15 minutes. Delegated RS256 JWTs require a live Redis session and expire in five minutes. Missing Redis keys imply no deny entry and a version of zero. | Incident epochs are durable. General Redis revocations still need durable versions and multi-region containment tests. |
@@ -417,7 +420,8 @@ Specifically:
 - **Email delivery and ownership verification are pending.** A code proves
   possession of an invitation. The issuer must verify the recipient separately.
   Self-service password reset, lost-device recovery, MFA key rotation,
-  passkey sign-in and MFA for additional roles remain pending. TOTP is vulnerable to phishing.
+  and MFA for additional roles remain pending. Password and TOTP login
+  remains vulnerable to phishing even after a user registers a passkey.
   The provisioning operator can see the seed and must be trusted.
 - **Nothing here has been load tested.** No throughput or latency figure is
   claimed anywhere in this repository, because none has been measured.

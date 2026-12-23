@@ -9,11 +9,13 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::{
+    core::error::{ServiceError, ServiceResult},
     core::ports::RevocationStore,
     domain::{
         oidc::{digest, random_token},
         user::{User, UserRole},
     },
+    infra::passkeys::login::VerifiedAssertion,
     infra::security::token::{Claims, TokenService},
 };
 
@@ -113,10 +115,23 @@ impl BrowserStore {
         version: u64,
         device: &str,
     ) -> Result<String> {
+        Ok(self
+            .start_login(tokens, user, version, device, None)
+            .await?)
+    }
+
+    pub(crate) async fn start_login(
+        &self,
+        tokens: &TokenService,
+        user: &User,
+        version: u64,
+        device: &str,
+        assertion: Option<VerifiedAssertion>,
+    ) -> ServiceResult<String> {
         let handle = random_token();
         let family = Uuid::new_v4();
         let expires = Utc::now() + Duration::seconds(MAX_AGE);
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.pool.begin().await.map_err(anyhow::Error::from)?;
         sqlx::query(
             "SELECT id FROM users WHERE id=$1 AND security_epoch=$2 AND role=$3
                      AND is_active AND NOT incident_blocked AND password_hash=$4 FOR SHARE",
@@ -125,15 +140,21 @@ impl BrowserStore {
         .bind(user.security_epoch)
         .bind(user.role.as_str())
         .bind(&user.password_hash)
-        .fetch_one(&mut *tx)
-        .await?;
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(anyhow::Error::from)?
+        .ok_or(ServiceError::InvalidCredentials)?;
+        if let Some(assertion) = assertion {
+            assertion.commit(&mut tx, user.id, family).await?;
+        }
         sqlx::query(
             "DELETE FROM browser_sessions WHERE user_id=$1 AND
              (expires_at<=clock_timestamp() OR last_seen<=clock_timestamp()-interval '30 minutes')",
         )
         .bind(user.id)
         .execute(&mut *tx)
-        .await?;
+        .await
+        .map_err(anyhow::Error::from)?;
         let identity = Identity {
             user: user.id,
             role: user.role,
@@ -153,8 +174,8 @@ impl BrowserStore {
         .bind(self.seal(&handle,&pair)?)
         .bind(renewal(&pair)?)
         .bind(expires)
-        .execute(&mut *tx).await?;
-        tx.commit().await?;
+        .execute(&mut *tx).await.map_err(anyhow::Error::from)?;
+        tx.commit().await.map_err(anyhow::Error::from)?;
         tracing::info!(user_id=%user.id,%family,"Browser signed in");
         Ok(handle)
     }

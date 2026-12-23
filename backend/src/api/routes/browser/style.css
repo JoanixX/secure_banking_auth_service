@@ -97,6 +97,17 @@ input::placeholder { color: #677e81 }
   font-size: 1rem;
 }
 .primary:hover { background: #004d42 }
+.divider, #passkey-login { display: flex; align-items: center; gap: 12px }
+.divider { font-size: .82rem; color: var(--muted); margin: 14px 0 }
+.divider::before, .divider::after { content: ""; flex: 1; border-top: 1px solid var(--line) }
+#passkey-login {
+  width: 100%;
+  min-height: 50px;
+  justify-content: center;
+  color: var(--accent);
+  border-color: var(--accent);
+  font-size: 1rem;
+}
 footer { text-align: center; font-size: .82rem; margin-top: 24px }
 #loading { text-align: center; padding: 48px }
 #error:not(:empty), #notice:not(:empty) { margin-top: 16px; font-weight: 500 }

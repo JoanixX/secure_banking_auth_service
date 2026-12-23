@@ -96,6 +96,14 @@
             <button class="danger" id="all">Sign out everywhere</button>
           </div>
         </section>
+        <section class="panel" id="passkeys" hidden>
+          <div class="bar">
+            <h2>Passkeys</h2>
+            <button id="add-key">Add passkey</button>
+          </div>
+          <p id="key-status" role="status"></p>
+          <ul id="key-list"></ul>
+        </section>
         <section class="panel" id="admin" hidden>
           <div class="bar"><h2>User directory</h2><span id="page"></span></div>
           <ul id="users"></ul>
@@ -110,6 +118,27 @@
     <h2 id="question"></h2>
     <p id="detail"></p>
     <div class="bar"><button id="cancel" autofocus>Cancel</button><button class="danger" id="confirm">Confirm</button></div>
+  </dialog>
+  <dialog id="key-dialog" aria-labelledby="key-title">
+    <form id="key-form" method="post">
+      <h2 id="key-title"></h2>
+      <p id="key-description"></p>
+      <div id="name-field">
+        <label for="key-name">Passkey name</label>
+        <input id="key-name" autocomplete="off" maxlength="64" placeholder="Work laptop">
+      </div>
+      <label for="key-password">Confirm your password</label>
+      <input id="key-password" type="password" autocomplete="current-password" required>
+      <div id="code-field" hidden>
+        <label for="key-code">New authenticator code</label>
+        <input id="key-code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" autocomplete="one-time-code">
+        <p>Wait for a new code if you just signed in.</p>
+      </div>
+      <div class="bar">
+        <button type="button" id="key-cancel">Cancel</button>
+        <button id="key-confirm">Continue</button>
+      </div>
+    </form>
   </dialog>
 </body>
 </html>

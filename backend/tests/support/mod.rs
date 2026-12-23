@@ -521,6 +521,7 @@ impl TestApp {
         // The other routes never acquire a connection from this lazy pool.
         let pool = sqlx::PgPool::connect_lazy(&config.database_url).unwrap();
         let state = AppState {
+            passkeys: None,
             browser: Arc::new(
                 secure_auth_service::infra::repo::browser::BrowserStore::new(
                     pool.clone(),

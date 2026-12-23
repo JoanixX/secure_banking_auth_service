@@ -10,6 +10,7 @@ use crate::infra::security::token::TokenService;
 /// Handlers receive services and adapters that keep connection pools private.
 #[derive(Clone)]
 pub struct AppState {
+    pub passkeys: Option<Arc<crate::infra::passkeys::Passkeys>>,
     pub browser: Arc<crate::infra::repo::browser::BrowserStore>,
     pub oidc: Arc<crate::infra::oidc::Provider>,
     pub incidents: Arc<dyn crate::core::ports::incidents::IncidentRepository>,

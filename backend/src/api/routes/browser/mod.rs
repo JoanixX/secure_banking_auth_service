@@ -1,4 +1,6 @@
 //! Same-origin frontend with an explicit allowlist of first-party operations.
+mod passkeys;
+
 use std::{
     net::{Ipv4Addr, SocketAddr},
     time::Duration,
@@ -41,6 +43,7 @@ struct Browser {
 
 pub fn routes(state: &AppState) -> Router<AppState> {
     let private = Router::new()
+        .merge(passkeys::routes(state))
         .route(
             "/session",
             get(session).route_layer(guard!(state, Permission::ProfileRead)),

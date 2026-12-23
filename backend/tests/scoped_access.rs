@@ -59,6 +59,7 @@ struct Fixture {
     router: Router,
     tokens: Arc<TokenService>,
     users: PgUserRepository,
+    pool: sqlx::PgPool,
 }
 
 impl Fixture {
@@ -81,8 +82,47 @@ impl Fixture {
         Some(Self {
             tokens: state.tokens.clone(),
             router: build_router(state),
-            users: PgUserRepository::new(pool),
+            users: PgUserRepository::new(pool.clone()),
+            pool,
         })
+    }
+
+    // Each case uses an independent operator so that the test never
+    // reuses an accepted time step or waits for the next one.
+    async fn operator_write(
+        &self,
+        role: UserRole,
+        method: &str,
+        path: &str,
+        mut body: Value,
+        expected: u16,
+    ) {
+        use secure_auth_service::infra::security::{hashing, totp::TotpStore};
+        let user = User::new(
+            format!("{}@bank.example", Uuid::new_v4()),
+            hashing::hash_password(support::DEFAULT_PASSWORD).unwrap(),
+            role,
+        );
+        self.users.create(&user).await.unwrap();
+        let seed = TotpStore::new(self.pool.clone(), &support::test_config(15).mfa_key)
+            .provision(&user.email)
+            .await
+            .unwrap();
+        let (token, _) = self
+            .tokens
+            .issue_access_token(user.id, role, 0, true)
+            .unwrap();
+        let caller = Client {
+            id: user.id,
+            token,
+            router: self.router.clone(),
+        };
+        body["proof"] =
+            json!({"password":support::DEFAULT_PASSWORD, "totp":support::current_code(&seed)});
+        caller.call(method, path, body.clone(), expected).await;
+        if expected == 200 {
+            caller.call(method, path, body, 401).await;
+        }
     }
 
     async fn client(&self, role: UserRole) -> Client {
@@ -347,37 +387,54 @@ async fn super_admin_is_provisioned_outside_the_role_editor() {
             .call("POST", "/admin/applications", json!({"name":"test"}), 403)
             .await;
     }
-    admin
-        .call("PATCH", &path, json!({"role":"admin"}), 403)
-        .await;
-    root.call("PATCH", &path, json!({"role":"super_admin"}), 403)
-        .await;
-    admin
-        .call(
-            "PATCH",
-            &format!("/admin/users/{}/status", root.id),
-            json!({"is_active":false}),
-            403,
-        )
-        .await;
-    admin
-        .call(
-            "PATCH",
-            &format!("/admin/users/{}/role", root.id),
-            json!({"role":"user"}),
-            403,
-        )
-        .await;
-    admin
-        .call(
-            "PUT",
-            "/admin/roles/super_admin/permissions",
-            json!({"permissions":[]}),
-            403,
-        )
-        .await;
-    root.call("PATCH", &path, json!({"role":"admin"}), 200)
-        .await;
+    f.operator_write(
+        UserRole::Admin,
+        "PATCH",
+        &path,
+        json!({"role":"admin"}),
+        403,
+    )
+    .await;
+    f.operator_write(
+        UserRole::SuperAdmin,
+        "PATCH",
+        &path,
+        json!({"role":"super_admin"}),
+        403,
+    )
+    .await;
+    f.operator_write(
+        UserRole::Admin,
+        "PATCH",
+        &format!("/admin/users/{}/status", root.id),
+        json!({"is_active":false}),
+        403,
+    )
+    .await;
+    f.operator_write(
+        UserRole::Admin,
+        "PATCH",
+        &format!("/admin/users/{}/role", root.id),
+        json!({"role":"user"}),
+        403,
+    )
+    .await;
+    f.operator_write(
+        UserRole::Admin,
+        "PUT",
+        "/admin/roles/super_admin/permissions",
+        json!({"permissions":[]}),
+        403,
+    )
+    .await;
+    f.operator_write(
+        UserRole::SuperAdmin,
+        "PATCH",
+        &path,
+        json!({"role":"admin"}),
+        200,
+    )
+    .await;
     f.users
         .update_active(root.id, UserRole::SuperAdmin, false)
         .await

@@ -2,6 +2,7 @@
 //! to the server. No registration result can create a login session.
 pub(crate) mod login;
 mod repository;
+mod step_up;
 
 use std::time::Duration;
 

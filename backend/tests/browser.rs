@@ -321,7 +321,7 @@ async fn restrict_device_revocation_and_enforce_both_deadlines() {
 }
 
 #[tokio::test]
-async fn require_admin_mfa_and_apply_existing_revocations() {
+async fn admin_mfa_at_login_cannot_replace_a_revocation_assertion() {
     let Some(lab) = Lab::new().await else { return };
     let api = &lab.api;
     let admin = lab.user(UserRole::Admin).await;
@@ -356,8 +356,118 @@ async fn require_admin_mfa_and_apply_existing_revocations() {
         403,
     )
     .await;
-    send(api, action(&path, &cookie, &data), "", 204).await;
-    send(&lab.replica, get("/bff/session", &target), "", 401).await;
+    send(api, action(&path, &cookie, &data), "", 415).await;
+    send(
+        api,
+        action(&path, &cookie, &data).header("content-type", "application/json"),
+        "{}",
+        422,
+    )
+    .await;
+    session(&lab.replica, &target).await;
+}
+
+#[tokio::test]
+async fn bind_step_up_to_one_session_target_and_operation() {
+    use redis::AsyncCommands;
+    let Some(lab) = Lab::new().await else { return };
+    let actor = lab.user(UserRole::Moderator).await;
+    let user = lab.user(UserRole::User).await;
+    let root = lab.user(UserRole::SuperAdmin).await;
+    let first = login(&lab.api, &actor, None).await;
+    let second = login(&lab.api, &actor, None).await;
+    let target = login(&lab.api, &user, None).await;
+    let data = session(&lab.api, &first).await;
+    let other = session(&lab.api, &second).await;
+    let path = format!("/bff/admin/users/{}/revoke-sessions", user.id);
+    let start = format!("{path}/start");
+    for id in [actor.id, root.id] {
+        send(
+            &lab.api,
+            action(
+                &format!("/bff/admin/users/{id}/revoke-sessions/start"),
+                &first,
+                &data,
+            ),
+            "",
+            403,
+        )
+        .await;
+    }
+    send(&lab.api, post(&start).header("cookie", &first), "", 403).await;
+    send(&lab.offline, action(&start, &first, &data), "", 503).await;
+    let options = json_body(send(&lab.api, action(&start, &first, &data), "", 200).await).await;
+    assert_eq!(options["publicKey"]["userVerification"], "required");
+    let transaction = options["transaction"].as_str().unwrap();
+    let key = format!(
+        "passkey:revoke-sessions:v1:{}:{}:{}:moderator:{}:{}:{transaction}",
+        digest(ORIGIN),
+        actor.id,
+        data["current"].as_str().unwrap(),
+        actor.security_epoch,
+        user.id
+    );
+    let mut cache = infra::cache::connect(&std::env::var("TEST_REDIS_URL").unwrap())
+        .unwrap()
+        .get_multiplexed_async_connection()
+        .await
+        .unwrap();
+    let ttl: i64 = cache.ttl(&key).await.unwrap();
+    assert!((1..=120).contains(&ttl));
+    let body = json!({"transaction":transaction, "credential":{}}).to_string();
+    let wrong = format!("/bff/admin/users/{}/revoke-sessions", Uuid::new_v4());
+    let submit = |path: &str, cookie: &str, state: &Value| {
+        action(path, cookie, state).header("content-type", "application/json")
+    };
+    for attempt in [
+        submit(&wrong, &first, &data),
+        submit(&path, &second, &other),
+        post("/bff/passkeys/login/finish")
+            .header("cookie", format!("__Host-bank-passkey={}", random_token()))
+            .header("content-type", "application/json"),
+    ] {
+        send(&lab.replica, attempt, body.clone(), 401).await;
+        assert!(cache.exists::<_, bool>(&key).await.unwrap());
+    }
+    send(&lab.replica, submit(&path, &first, &data), body, 401).await;
+    assert!(!cache.exists::<_, bool>(&key).await.unwrap());
+    session(&lab.api, &target).await;
+}
+
+#[tokio::test]
+async fn moderator_needs_fresh_password_to_revoke_via_bearer_api() {
+    use axum::http::StatusCode;
+    let Some(lab) = Lab::new().await else { return };
+    let actor = lab.user(UserRole::Moderator).await;
+    let user = lab.user(UserRole::User).await;
+    let target = login(&lab.api, &user, None).await;
+    let (status, tokens) = support::request(
+        &lab.api,
+        "POST",
+        "/api/v1/auth/login",
+        Some(json!({"email":actor.email, "password":support::DEFAULT_PASSWORD})),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let token = support::access_token(&tokens);
+    let path = format!("/api/v1/admin/users/{}/revoke-sessions", user.id);
+    for (password, expected) in [
+        ("wrong-password", StatusCode::UNAUTHORIZED),
+        (support::DEFAULT_PASSWORD, StatusCode::NO_CONTENT),
+    ] {
+        session(&lab.api, &target).await;
+        let (status, _) = support::request(
+            &lab.replica,
+            "POST",
+            &path,
+            Some(json!({"proof":{"password":password}})),
+            Some(&token),
+        )
+        .await;
+        assert_eq!(status, expected);
+    }
+    send(&lab.api, get("/bff/session", &target), "", 401).await;
     let left: i64 = sqlx::query_scalar("SELECT count(*) FROM browser_sessions WHERE user_id=$1")
         .bind(user.id)
         .fetch_one(&lab.pool)

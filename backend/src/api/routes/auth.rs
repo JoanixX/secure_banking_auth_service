@@ -10,14 +10,13 @@ use crate::api::dtos::auth::{
     RefreshRequest, RegisterRequest, TokenResponse, UserResponse,
 };
 use crate::api::error::ApiResult;
-use crate::api::extract::{ApiPath, AuthenticatedUser, ValidatedJson};
+use crate::api::extract::{ApiPath, AuthenticatedUser, Confirmed, ValidatedJson};
 use crate::api::state::AppState;
 use crate::domain::session::RevocationReason;
 
-pub async fn invite(
+pub(super) async fn invite(
     State(state): State<AppState>,
-    caller: AuthenticatedUser,
-    ValidatedJson(payload): ValidatedJson<InviteRequest>,
+    Confirmed(caller, payload): Confirmed<InviteRequest>,
 ) -> ApiResult<impl IntoResponse> {
     let invitation = state.auth.invite(caller.user_id, &payload.email).await?;
     Ok((
@@ -27,10 +26,14 @@ pub async fn invite(
     ))
 }
 
-pub async fn revoke_invitation(
+#[derive(serde::Deserialize, validator::Validate)]
+#[serde(deny_unknown_fields)]
+pub(super) struct CancelInvitation {}
+
+pub(super) async fn revoke_invitation(
     State(state): State<AppState>,
-    caller: AuthenticatedUser,
     ApiPath(id): ApiPath<Uuid>,
+    Confirmed(caller, _): Confirmed<CancelInvitation>,
 ) -> ApiResult<StatusCode> {
     state.auth.revoke_invitation(caller.user_id, id).await?;
     Ok(StatusCode::NO_CONTENT)

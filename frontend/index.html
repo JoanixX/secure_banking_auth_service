@@ -56,7 +56,7 @@
           </label>
           <p class="hint">First sign-in? Run <code>docker compose exec backend secure_auth_service enroll-mfa</code> in a private terminal.</p>
           <div class="actions">
-            <button id="issue" type="button">Issue invitation</button>
+            <button id="issue" type="button">Sign in to issue an invitation</button>
           </div>
         </details>
         <p id="notice" class="hint" role="status"></p>
@@ -88,6 +88,25 @@
       </section>
     </main>
 
+    <dialog id="confirm-invite" aria-labelledby="confirm-title">
+      <form method="dialog">
+        <h2 id="confirm-title">Confirm invitation</h2>
+        <p>Create an invitation code for <strong id="recipient"></strong>?</p>
+        <p class="hint">Re-enter your administrator password and wait for a new authenticator code.
+          Your sign-in code has already been used. Confirmation closes after two minutes.</p>
+        <label>Administrator password
+          <input id="proof-password" type="password" autocomplete="off" required autofocus />
+        </label>
+        <label>New authenticator code
+          <input id="proof-totp" type="password" inputmode="numeric" pattern="[0-9]{6}"
+                 maxlength="6" placeholder="6 digits" autocomplete="one-time-code" required />
+        </label>
+        <div class="actions">
+          <button type="submit" class="primary" value="issue">Issue invitation</button>
+          <button type="submit" value="cancel" formnovalidate>Cancel</button>
+        </div>
+      </form>
+    </dialog>
     <script src="app.js"></script>
   </body>
 </html>

@@ -1,12 +1,4 @@
-use std::{
-    net::{Ipv4Addr, SocketAddr},
-    str::FromStr,
-};
-
-use async_trait::async_trait;
-use axum::extract::{ConnectInfo, FromRequest, Request};
-use serde::{de::DeserializeOwned, Deserialize};
-use validator::Validate;
+use std::str::FromStr;
 
 use axum::extract::State;
 use axum::http::StatusCode;
@@ -19,64 +11,11 @@ use crate::api::dtos::admin::{
 };
 use crate::api::dtos::auth::UserResponse;
 use crate::api::error::{ApiError, ApiResult};
-use crate::api::extract::{ApiPath, ApiQuery, AuthenticatedUser};
+use crate::api::extract::{ApiPath, ApiQuery, Confirmed};
 use crate::api::state::AppState;
 use crate::core::error::ServiceError;
 use crate::domain::permission::Permission;
 use crate::domain::user::UserRole;
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Proof {
-    password: String,
-    totp: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Write<T> {
-    proof: Proof,
-    #[serde(flatten)]
-    change: T,
-}
-
-/// A new proof is required in the same request as each write. No time-based
-/// elevation or reusable grant is attached to the bearer token.
-pub(super) struct Confirmed<T>(AuthenticatedUser, T);
-
-#[async_trait]
-impl<T: DeserializeOwned + Validate + Send> FromRequest<AppState> for Confirmed<T> {
-    type Rejection = ApiError;
-
-    async fn from_request(req: Request, state: &AppState) -> ApiResult<Self> {
-        let caller = req
-            .extensions()
-            .get::<AuthenticatedUser>()
-            .cloned()
-            .ok_or(ServiceError::AccessDenied)?;
-        let peer = req
-            .extensions()
-            .get::<ConnectInfo<SocketAddr>>()
-            .map(|p| p.0.ip())
-            .unwrap_or(Ipv4Addr::UNSPECIFIED.into());
-        // Do not reflect rejected JSON values containing operator secrets.
-        let Json(Write { proof, change }) = Json::<Write<T>>::from_request(req, state)
-            .await
-            .map_err(|_| {
-                ApiError::BadRequest("Expected a change and fresh operator proof".into())
-            })?;
-        change
-            .validate()
-            .map_err(|_| ServiceError::Validation("invalid change".into()))?;
-        let user = state
-            .auth
-            .step_up(caller.user_id, &proof.password, proof.totp.as_deref(), peer)
-            .await?;
-        if user.role != caller.role || user.security_epoch != caller.claims.security_epoch {
-            return Err(ServiceError::TokenRevoked.into());
-        }
-        Ok(Self(caller, change))
-    }
-}
 
 pub async fn list_users(
     State(state): State<AppState>,

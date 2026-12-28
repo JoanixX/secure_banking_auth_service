@@ -62,7 +62,7 @@ verification succeeds.
 | Password guessing and enrollment abuse | Argon2id, bounded login hashing, shared account and IP limits, administrator TOTP and one-time invitations. | Verify addresses, protect other endpoints and reduce reliance on passwords. |
 | Unauthorized credential enrollment | Fresh password and administrator TOTP, single-use WebAuthn state, exact origin, device verification and audited revocation on incident suspension. | Define recovery rules and test physical authenticators. |
 | Passkey assertion replay or device loss | Browser-bound 120-second challenge, atomic Redis consumption, PostgreSQL transaction receipts and revocation of linked sessions. | Test synced providers and define receipt retention. A stolen session cookie remains usable until expiry or withdrawal. |
-| Stolen operator session | Fresh WebAuthn assertion for portal directory revocation. Four sensitive bearer operations require renewed credential checks. | Extend step-up to invitations and delegated access changes. Protect clients against phishing and same-origin script compromise. |
+| Stolen operator session | Fresh WebAuthn assertion for portal directory revocation. Fresh operator proof for bearer writes to account privileges, invitations, memberships and grants. | Passwords remain replayable. Protect clients against phishing and same-origin script compromise. |
 | Browser session theft or forgery | Secure, HttpOnly, Strict cookie, exact Origin on writes, session-bound CSRF and encrypted server-side tokens. Idle limit of 30 minutes and absolute limit of 12 hours. | Cookie replay and same-origin script abuse remain possible. Isolate keys and test revocation under load. |
 | Refresh theft or replay | Hashed single-use refresh tokens, atomic rotation and family revocation. A concurrent duplicate can terminate the family. | Serialize refresh on the client, require reauthentication on ambiguous replay, and evaluate sender binding before permitting retry recovery. |
 | Access theft and stale decisions | First-party HS256 JWTs default to 15 minutes. Delegated RS256 JWTs require a live Redis session and expire in five minutes. Missing Redis keys imply no deny entry and a version of zero. | Incident epochs are durable. General Redis revocations still need durable versions and multi-region containment tests. |
@@ -166,23 +166,33 @@ commits a unique audit record and session withdrawal together. Redis then
 invalidates issued access tokens. A failure between these steps can leave
 access tokens usable until invalidation or expiry.
 
-**Client migration required.** Apply SQLx migration 0015, refresh cached
+**Client migration required.** Apply SQLx migrations through 0016, refresh cached
 portal pages and update [bearer clients](docs/API.md#administrative-step-up).
-Changing a global role, changing account status, replacing role permissions
-or revoking sessions requires the operator's current password in `proof`.
-Administrators must also provide an unused TOTP. The service grants no
-persistent elevation. These clients still handle phishable credentials.
-Invitation and application-specific grant workflows retain their own rules.
+Changing a global role, account status, permissions, team membership,
+assignments or application access requires the operator's current password
+in `proof`. The same applies to revoking sessions and issuing, replacing or
+cancelling an invitation. Administrators must also provide an unused TOTP
+per write. These requests share sign-in limits and confer no persistent
+elevation. Reads, permission checks and creating an empty application or
+team keep their existing authorization rules.
+
+Migration 0016 records invitation and team changes in `security_audit` in
+the same transaction as the write. The [audit reference](docs/API.md#delegation-audit)
+describes the identifiers and action names. Remove old writers before
+enabling these routes. They can accept requests without the new proof.
 
 ### Delegate five of seventeen accounts
 
-A `super_admin` creates an application and team, enrolls a manager and 17
-members, then assigns five member IDs to that manager. The manager's roster
-contains five entries. The manager can set `viewer`, `approver` or `none` for
-those five. Attempts to edit the other twelve receive 403. Withdrawing an
-assignment removes its grant, even for an already issued access token.
+A `super_admin` creates an application and team, appoints a manager and
+enrolls 17 members in a single batch. The administrator assigns five member
+IDs to that manager. Only those five appear in the manager's roster.
+The manager can grant `viewer` or `approver`, or withdraw access with `none`,
+for all five in one request with one password check. Including an unassigned
+sixth member returns 403 and rolls back the entire batch, including its
+audit records. Removing an assignment withdraws access even for an already
+issued token.
 
-The [API contract](docs/API.md#application-and-team-access) lists all nine
+The [API contract](docs/API.md#application-and-team-access) lists the available
 operations. Try the [HTTP walkthrough](docs/scoped-access.http) or run
 `cargo test --locked --test scoped_access` with the integration variables
 below to exercise the 5-of-17 case, conflicting assignments and concurrent
@@ -355,9 +365,11 @@ The Compose defaults are for local demonstrations only.
 1. Open the demo and keep the generated recipient email. Expand **Issue a code
    with the local demo administrator** and enter the local bootstrap password
    configured in Compose and a fresh six-digit authenticator code. Select
-   **Issue invitation**. The demo fills in the code and signs out the
-   administrator. You can also paste an existing code
-   for its corresponding email.
+   **Sign in to issue an invitation**. Review the recipient, re-enter
+   the administrator password and wait for the next TOTP. Select
+   **Issue invitation** within two minutes. The demo fills in the invitation
+   and attempts to sign out the administrator on success, failure, cancellation
+   or timeout. You can also paste an existing code for its corresponding email.
 2. Select **Run the whole flow**. The new account gets the `user` role. The
    next request repeats the invitation and should return `400 invalid_invitation`.
    Sign-in, refresh rotation and revocation follow. The transcript redacts
@@ -413,6 +425,12 @@ Without those variables each adapter test prints a notice and returns. Setting
 `REQUIRE_INTEGRATION_TESTS=1` turns a missing service into a failure instead, so
 the suite cannot go green because nothing ran. Continuous integration sets it,
 alongside `cargo fmt --check` and `cargo clippy --all-targets -- -D warnings`.
+
+The opt-in Chromium tests require Python Playwright and a Chromium binary.
+With the integration variables set, run `cargo test --locked --test browser
+-- --include-ignored` from `backend/`. Set `CHROMIUM_PATH` to use a system
+binary. The invitation test exercises the private demo and real TOTP windows
+with disposable accounts. All browser fixtures listen only on loopback.
 
 ## Limitations
 

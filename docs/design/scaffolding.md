@@ -7,10 +7,10 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | File under `backend/` | Responsibility and boundary |
 | --- | --- |
 | `src/domain/access.rs` | Application roles, supported actions and team boundaries. |
-| `src/core/ports/access.rs` | Contract for reading and mutating scoped access. |
-| `src/core/services/access_service.rs` | Validates delegations and resolves the caller's effective application permissions. |
-| `src/infra/repo/access_repo.rs` | Locks team changes, verifies current authority and filters the roster in PostgreSQL. |
-| `src/api/routes/access.rs` | Authenticated application, membership, assignment and permission-check endpoints. |
+| `src/core/ports/access.rs` | Defines the scoped read and write contracts, including atomic changes to a list of user IDs. |
+| `src/core/services/access_service.rs` | Validates target counts, uniqueness and delegation rules and resolves effective permissions. |
+| `src/infra/repo/access_repo.rs` | Locks the team, sets the transaction-local audit actor and rejects partial grants. |
+| `src/api/routes/access.rs` | Requires fresh credentials on membership, assignment and grant writes, including both batch endpoints. |
 | `src/domain/invitation.rs` | Issuer, normalized address, credential digest and expiration. Keeps raw codes out of persistence. |
 | `src/domain/user.rs` | Identity, email normalization and global role. Excludes password hashes from serialized users. |
 | `src/domain/permission.rs` | Stable permission identifiers. Centralizes their vocabulary for guards and storage. |
@@ -22,18 +22,18 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | `src/infra/security/totp.rs` | Provisions encrypted seeds, verifies time steps and rejects replay across replicas. |
 | `src/infra/security/hashing.rs` | Argon2id password operations. Isolates password-hashing parameters and error handling. |
 | `src/infra/security/token.rs` | JWT issuance and verification, plus refresh-token hashing. Centralizes cryptographic choices and claim validation. |
-| `src/infra/repo/user_repo.rs` | PostgreSQL identity persistence, invitation lifecycle and atomic enrollment. |
+| `src/infra/repo/user_repo.rs` | Checks live issuer authority including suspension and records redemption with account creation. |
 | `src/infra/repo/refresh_token_repo.rs` | Stores refresh families, rotates tokens and shares transaction-aware withdrawal across first-party and delegated sessions. |
 | `src/infra/repo/permission_repo.rs` | Role-grant persistence and Redis permission caching. |
 | `src/infra/cache/revocation.rs` | Redis deny entries and token versions. Keeps cache errors visible to authorization. |
 | `src/infra/db/mod.rs` | Database pool and migration startup. |
 | `src/api/dtos/auth.rs` | Credential input validation and explicit auth responses. |
 | `src/api/dtos/admin.rs` | Administrative request validation and public response types. |
-| `src/api/extract.rs` | Shared validation and authenticated-context extraction. Provides one rejection boundary. |
+| `src/api/extract.rs` | Extracts authenticated callers, validates payloads and checks fresh operator proof on sensitive requests. |
 | `src/api/middleware/auth.rs` | Authenticates the request and checks revocation. |
 | `src/api/middleware/rbac.rs` | Enforces the route's required permission. |
-| `src/api/routes/auth.rs` | Maps public and authenticated auth routes to service calls. |
-| `src/api/routes/admin.rs` | Requires fresh caller proof for sensitive bearer writes before dispatch to the administrative service. |
+| `src/api/routes/auth.rs` | Handles invitation proof, public redemption, credentials and session lifecycle. |
+| `src/api/routes/admin.rs` | Uses shared operator verification before dispatching sensitive writes to the administrative service. |
 | `src/api/routes/mod.rs` | Defines the public/protected route split and CORS policy. |
 | `src/config/mod.rs` | Validates deployment configuration. |
 | `src/utils/telemetry.rs` | Structured operational logging. |
@@ -44,6 +44,10 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | `migrations/0003_role_permissions.sql` | Role-permission mappings and initial grants. |
 | `migrations/0004_invitations.sql` | Current invitation per address with cancellation and consumption state. |
 | `migrations/0005_scoped_access.sql` | Super administrator grants, applications, teams and cascading assignment removal. |
+| `migrations/0016_delegation_audit.sql` | Records invitation lifecycle changes and team mutations, including cascading withdrawals, without secrets. |
+| `tests/scoped_access.rs` | Checks the five-of-seventeen delegation, batch rollback, real operator proof and concurrent withdrawal. |
+| `tests/invitations.rs` | Checks issuer restrictions, rejected credentials and single-use enrollment. |
+| `tests/browser/invitations.py` | Exercises the private demo dialog, cancellation, replay denial, administrator logout and redemption in Chromium. |
 | `migrations/0006_admin_mfa.sql` | Stores encrypted factors and records second-factor proof on refresh chains. |
 | `tests/login_security.rs` | Verifies enrollment, replay, rotation, login budgets and dependency failures. |
 | `src/domain/incident.rs` | Case summary, decision vocabulary and strict threshold. |

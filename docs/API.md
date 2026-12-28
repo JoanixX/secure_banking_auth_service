@@ -35,8 +35,8 @@ runner exposes only `/health`, `/demo/replay` and `/demo/logout`.
 | Method | Path | Auth | Permission | Request body | Success | Failure |
 |---|---|---|---|---|---|---|
 | GET | `/health` | none | — | — | `200` `{"status":"ok"}` | — |
-| POST | `/api/v1/admin/invitations` | admin or super admin bearer | `users:write` | `{"email"}` | `201` [Invitation](#invitation) | `403` `permission_denied`, `409` `email_already_registered`, `422` `validation_failed` |
-| POST | `/api/v1/admin/invitations/{id}/revoke` | admin or super admin bearer | `users:write` | — | `204` no body | `400` `invalid_invitation`, `403` `permission_denied` |
+| POST | `/api/v1/admin/invitations` | admin or super admin bearer | `users:write` | `{"email","proof"}` | `201` [Invitation](#invitation) | [Proof errors](#administrative-step-up), `403` `permission_denied`, `409` `email_already_registered`, `422` `validation_failed` |
+| POST | `/api/v1/admin/invitations/{id}/revoke` | admin or super admin bearer | `users:write` | `{"proof"}` | `204` no body | [Proof errors](#administrative-step-up), `400` `invalid_invitation`, `403` `permission_denied` |
 | POST | `/api/v1/auth/register` | invitation | — | `{"email","password","invitation_token"}` | `201` [User](#user) | `400` `invalid_invitation` or `bad_request`, `422` `validation_failed` |
 | POST | `/api/v1/auth/login` | none | — | `{"email","password","totp"?}` | `200` [Tokens](#tokens) | [Login errors](#administrator-login), `403` `account_deactivated`, `422` `validation_failed` |
 | POST | `/api/v1/auth/refresh` | none | — | `{"refresh_token"}` | `200` [Tokens](#tokens) | `401` `invalid_refresh_token`, `401` `refresh_token_reuse_detected`, `403` `account_deactivated` |
@@ -76,10 +76,16 @@ expected shape, or `500` `internal_error`.
 
 ## Administrative step-up
 
-Four bearer operations require fresh operator proof on every request. These
-are role assignment, account activation or deactivation, session revocation
-and replacement of global role permissions. Include `proof` alongside the
-existing fields. For example, send this body when changing a role.
+The following bearer operations require fresh operator proof on each write.
+
+- Assign a global role, activate or deactivate an account, revoke sessions
+  or replace global role permissions.
+- Issue, replace or cancel an invitation.
+- Change team membership, replace a manager's assignments or change
+  application access for one or more members.
+
+Include `proof` alongside the existing fields. For example, send this body
+when changing a role.
 
 ```json
 {
@@ -91,8 +97,11 @@ existing fields. For example, send this body when changing a role.
 }
 ```
 
-For session revocation send just the outer `proof` field. Omit `totp` for
-roles without mandatory MFA, including a moderator with `sessions:revoke`.
+For session and invitation revocation send only the outer `proof` field.
+An administrator or super administrator must use a new TOTP step for each
+request, including after login. A team manager signs in as an ordinary
+`user` and supplies only their own current password. The same password
+rule applies to a moderator with `sessions:revoke`.
 The service derives the operator from the bearer. Only the caller's own
 credentials can satisfy the check. Each operation needs its original
 permission and still applies the target restrictions. Login or refresh
@@ -141,15 +150,17 @@ Never put the code in a query string or log it.
 
 An active administrator with `users:write` can issue a replacement for the
 same normalized address. This rotates both the code and ID. To cancel a
-pending invitation, POST to the revoke endpoint with its ID. Other active
-administrators with the same permission may also cancel it.
+pending invitation, POST to the revoke endpoint with its ID and a fresh
+`proof` body. Other active administrators with the same permission may also
+cancel it.
 
 Registration requires the invited email, password and code. Missing fields and
 extra fields such as `role` produce `400 bad_request`. A code with the wrong
 length produces `422 validation_failed`. The same generic error covers unknown,
 expired, replaced, revoked, spent or address-mismatched codes and issuers who
-have lost authority. Successful registration consumes the code and creates a
-`user` in one transaction. Sign in separately to open a session.
+have lost authority, including an incident suspension. Successful
+registration consumes the code and creates a `user` in one transaction.
+Sign in separately to open a session.
 
 ### User
 
@@ -219,6 +230,27 @@ then `expired`, otherwise `active`. `revoked_reason` is one of `logout`,
 `account_deactivated`, `incident` or `admin_revoked`. The token digest is never returned:
 an operator is shown that a session exists, never how to present it.
 
+### Delegation audit
+
+Migration 0016 records committed changes in the existing append-only
+`security_audit` ledger. It adds a nullable `team_id` for historical scope.
+The audit trail contains UUIDs and action names. It excludes invitation
+addresses, raw codes, digests, passwords and TOTP values.
+
+| Action | Actor and subject | Evidence |
+| --- | --- | --- |
+| `invitation.issued`, `invitation.replaced`, `invitation.revoked` | Acting administrator and issuer of the affected invitation | Invitation ID. Replacement records the previous ID before the new issuance. |
+| `invitation.redeemed` | No authenticated actor. The subject is the newly created user. | Consumed invitation ID |
+| `membership.member`, `membership.manager`, `membership.removed` | Operator and affected account | Team ID. Changing membership type removes the old seat first. |
+| `assignment.added`, `assignment.removed` | Operator and assigned member | Team ID and manager ID in `evidence_id` |
+| `access.viewer`, `access.approver`, `access.none` | Manager and assigned member | Team ID and manager ID in `evidence_id` |
+
+Team changes inherit the authenticated operator only within the transaction.
+Automatic cascades outside a team operation can have a null actor. Removing
+an assignment ends its grant. Repeating the same grant creates no additional
+role-change event. Failed or rolled-back mutations leave no success events.
+A rejected attempt can still consume a login budget or TOTP step.
+
 ### RoleGrants
 
 ```json
@@ -235,19 +267,41 @@ an operator is shown that a session exists, never how to present it.
 All paths are relative to `/api/v1` and require a bearer token. Replace
 `{scope}` with `applications/{application_id}/teams/{team_id}`. Use UUIDs for
 IDs. The team must belong to the selected application. The server derives the
-actor from the authenticated session.
+actor from the authenticated session. Membership, assignment and grant writes
+require [operator proof](#administrative-step-up). Reads, permission checks
+and creation of empty applications or teams retain their existing rules.
 
 | Method and path | Caller | Input and success |
 | --- | --- | --- |
 | `POST /admin/applications` | Super administrator | `{"name":"Finance"}` → 201 with `id` and `name` |
 | `GET /admin/applications` | Super administrator | 200 with an array of applications containing `id`, `name` and a `teams` array |
 | `POST /admin/applications/{application_id}/teams` | Super administrator | `{"name":"Accounts payable"}` → 201 with `id` and `name` |
-| `PUT /admin/{scope}/members/{user_id}` | Super administrator | `{"membership":"manager"}`, `member` or `absent` → 204 |
-| `PUT /admin/{scope}/managers/{manager_id}/assignments` | Super administrator | `{"user_ids":["<uuid>"]}` replaces the complete set → 204 |
+| `PUT /admin/{scope}/members/{user_id}` | Super administrator | `{"membership":"manager","proof":{…}}`, `member` or `absent` → 204 |
+| `PUT /admin/{scope}/members` | Super administrator | `{"membership":"member","user_ids":["<uuid>"],"proof":{…}}` → 204 |
+| `PUT /admin/{scope}/managers/{manager_id}/assignments` | Super administrator | `{"user_ids":["<uuid>"],"proof":{…}}` replaces the complete set → 204 |
 | `GET /{scope}/members` | Super administrator or team manager | 200 with all members for a super administrator, or only the manager's assigned subjects. Each row has `user_id`, `email`, `is_manager`, `manager_id` and `access_role`. |
-| `PUT /{scope}/members/{user_id}/access` | Assigned manager | `{"role":"viewer"}`, `approver` or `none` → 204 |
+| `PUT /{scope}/members/{user_id}/access` | Assigned manager | `{"role":"viewer","proof":{…}}`, `approver` or `none` → 204 |
+| `PUT /{scope}/members/access` | Assigned manager | `{"role":"viewer","user_ids":["<uuid>"],"proof":{…}}` → 204 |
 | `GET /me/access` | Authenticated caller | 200 with own memberships, application and team names and IDs, `is_manager` and `access_role` |
 | `POST /{scope}/check` | Authenticated caller | `{"permission":"payments:approve"}` or `payments:read` → 204 when granted, 403 otherwise |
+
+Both batch routes accept 1–100 distinct user IDs and one common membership
+or role. A batch costs one proof and modifies only the listed accounts.
+Omitted accounts keep their state. An invalid enrollment, a duplicate ID
+or a grant outside the manager's assignment rejects the entire batch.
+Removing an absent membership is idempotent. The separate assignments
+endpoint replaces the complete list and accepts an empty list.
+
+For example, a manager can grant read access to two assigned members in
+one `PUT /{scope}/members/access` request.
+
+```json
+{
+  "user_ids": ["00000000-0000-4000-8000-000000000001", "00000000-0000-4000-8000-000000000002"],
+  "role": "viewer",
+  "proof": {"password": "<manager password>"}
+}
+```
 
 Names are trimmed and must contain 1–100 printable characters. Application
 names are unique globally and team names within an application. Invalid names,

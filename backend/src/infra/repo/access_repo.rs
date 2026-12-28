@@ -61,6 +61,12 @@ impl PgAccessRepository {
         scope: Scope,
     ) -> ServiceResult<Transaction<'_, Postgres>> {
         let mut tx = self.begin(actor).await?;
+        // Keep the actor local to this transaction, including cascades.
+        sqlx::query("SELECT set_config('bank.team_actor', $1, true)")
+            .bind(actor.id.to_string())
+            .execute(&mut *tx)
+            .await
+            .map_err(database_error)?;
         sqlx::query("SELECT id FROM teams WHERE id = $1 AND application_id = $2 FOR UPDATE")
             .bind(scope.team_id)
             .bind(scope.application_id)
@@ -147,31 +153,34 @@ impl AccessRepository for PgAccessRepository {
         &self,
         actor: Actor,
         scope: Scope,
-        user: Uuid,
+        users: &[Uuid],
         membership: Membership,
     ) -> ServiceResult<()> {
         let mut tx = self.lock_team(actor, scope).await?;
         let manager = membership == Membership::Manager;
         if membership != Membership::Absent {
-            sqlx::query(
-                "SELECT id FROM users WHERE id = $1 AND role = 'user' AND is_active AND NOT incident_blocked FOR SHARE",
+            let valid = sqlx::query(
+                "SELECT id FROM users WHERE id = ANY($1) AND role = 'user'
+                 AND is_active AND NOT incident_blocked ORDER BY id FOR SHARE",
             )
-            .bind(user)
-            .fetch_optional(&mut *tx)
+            .bind(users)
+            .fetch_all(&mut *tx)
             .await
-            .map_err(database_error)?
-            .ok_or_else(|| {
-                ServiceError::Validation("membership requires an active user account".into())
-            })?;
+            .map_err(database_error)?;
+            if valid.len() != users.len() {
+                return Err(ServiceError::Validation(
+                    "membership requires active user accounts".into(),
+                ));
+            }
         }
         // Preserve assignments for an identical PUT. Role changes cascade
         // through both sides of the assignment before creating a fresh seat.
         sqlx::query(
-            "DELETE FROM team_members WHERE team_id = $1 AND user_id = $2
+            "DELETE FROM team_members WHERE team_id = $1 AND user_id = ANY($2)
              AND ($3 OR is_manager <> $4)",
         )
         .bind(scope.team_id)
-        .bind(user)
+        .bind(users)
         .bind(membership == Membership::Absent)
         .bind(manager)
         .execute(&mut *tx)
@@ -180,10 +189,10 @@ impl AccessRepository for PgAccessRepository {
         if membership != Membership::Absent {
             sqlx::query(
                 "INSERT INTO team_members (team_id, user_id, is_manager)
-                 VALUES ($1, $2, $3) ON CONFLICT DO NOTHING",
+                 SELECT $1, id, $3 FROM unnest($2::uuid[]) AS id ON CONFLICT DO NOTHING",
             )
             .bind(scope.team_id)
-            .bind(user)
+            .bind(users)
             .bind(manager)
             .execute(&mut *tx)
             .await
@@ -248,26 +257,27 @@ impl AccessRepository for PgAccessRepository {
         &self,
         actor: Actor,
         scope: Scope,
-        user: Uuid,
+        users: &[Uuid],
         role: AccessRole,
     ) -> ServiceResult<()> {
         let mut tx = self.lock_team(actor, scope).await?;
         let updated = sqlx::query(
             "UPDATE team_assignments a SET access_role = $4
              FROM team_members manager, team_members subject, users u
-             WHERE a.team_id = $1 AND a.manager_id = $2 AND a.subject_id = $3
+             WHERE a.team_id = $1 AND a.manager_id = $2 AND a.subject_id = ANY($3)
                AND manager.team_id = a.team_id AND manager.user_id = a.manager_id AND manager.is_manager
                AND subject.team_id = a.team_id AND subject.user_id = a.subject_id AND NOT subject.is_manager
                AND u.id = a.subject_id AND u.is_active AND NOT u.incident_blocked AND u.role = 'user'",
         )
         .bind(scope.team_id)
         .bind(actor.id)
-        .bind(user)
+        .bind(users)
         .bind(role.as_str())
         .execute(&mut *tx)
         .await
         .map_err(database_error)?;
-        if updated.rows_affected() != 1 {
+        // Any missing or foreign assignment rolls back even the matching rows.
+        if updated.rows_affected() != users.len() as u64 {
             return Err(ServiceError::AccessDenied);
         }
         tx.commit().await.map_err(database_error)

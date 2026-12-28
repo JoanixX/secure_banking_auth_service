@@ -1,13 +1,17 @@
+use std::net::{Ipv4Addr, SocketAddr};
+
 use async_trait::async_trait;
 use axum::extract::rejection::{PathRejection, QueryRejection};
-use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request};
+use axum::extract::{ConnectInfo, FromRequest, FromRequestParts, Path, Query, Request};
 use axum::http::request::Parts;
 use axum::Json;
-use serde::de::DeserializeOwned;
+use serde::{de::DeserializeOwned, Deserialize};
 use uuid::Uuid;
 use validator::Validate;
 
-use crate::api::error::ApiError;
+use crate::api::error::{ApiError, ApiResult};
+use crate::api::state::AppState;
+use crate::core::error::ServiceError;
 use crate::domain::user::UserRole;
 use crate::infra::security::token::Claims;
 
@@ -129,5 +133,58 @@ where
             .ok_or_else(|| {
                 ApiError::Unauthenticated("this route requires an authenticated caller".into())
             })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Proof {
+    password: String,
+    totp: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct Write<T> {
+    proof: Proof,
+    #[serde(flatten)]
+    change: T,
+}
+
+/// A new proof is required in the same request as each write. No time-based
+/// elevation or reusable grant is attached to the bearer token.
+pub(crate) struct Confirmed<T>(pub AuthenticatedUser, pub T);
+
+#[async_trait]
+impl<T: DeserializeOwned + Validate + Send> FromRequest<AppState> for Confirmed<T> {
+    type Rejection = ApiError;
+
+    async fn from_request(req: Request, state: &AppState) -> ApiResult<Self> {
+        let caller = req
+            .extensions()
+            .get::<AuthenticatedUser>()
+            .cloned()
+            .ok_or(ServiceError::AccessDenied)?;
+        let peer = req
+            .extensions()
+            .get::<ConnectInfo<SocketAddr>>()
+            .map(|p| p.0.ip())
+            .unwrap_or(Ipv4Addr::UNSPECIFIED.into());
+        // Do not reflect rejected JSON values containing operator secrets.
+        let Json(Write { proof, change }) = Json::<Write<T>>::from_request(req, state)
+            .await
+            .map_err(|_| {
+                ApiError::BadRequest("Expected a change and fresh operator proof".into())
+            })?;
+        change
+            .validate()
+            .map_err(|_| ServiceError::Validation("invalid change".into()))?;
+        let user = state
+            .auth
+            .step_up(caller.user_id, &proof.password, proof.totp.as_deref(), peer)
+            .await?;
+        if user.role != caller.role || user.security_epoch != caller.claims.security_epoch {
+            return Err(ServiceError::TokenRevoked.into());
+        }
+        Ok(Self(caller, change))
     }
 }

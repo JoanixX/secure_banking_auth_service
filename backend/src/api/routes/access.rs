@@ -9,7 +9,7 @@ use uuid::Uuid;
 use validator::Validate;
 
 use crate::api::error::ApiResult;
-use crate::api::extract::{ApiPath, AuthenticatedUser, ValidatedJson};
+use crate::api::extract::{ApiPath, AuthenticatedUser, Confirmed, ValidatedJson};
 use crate::api::state::AppState;
 use crate::domain::access::{
     AccessRole, Action, Actor, Application, Member, Membership, NamedResource, Scope, TeamAccess,
@@ -26,6 +26,10 @@ pub fn routes() -> Router<AppState> {
             post(create_team),
         )
         .route(
+            "/admin/applications/:application_id/teams/:team_id/members",
+            put(set_memberships),
+        )
+        .route(
             "/admin/applications/:application_id/teams/:team_id/members/:user_id",
             put(set_membership),
         )
@@ -37,6 +41,10 @@ pub fn routes() -> Router<AppState> {
         .route(
             "/applications/:application_id/teams/:team_id/members",
             get(members),
+        )
+        .route(
+            "/applications/:application_id/teams/:team_id/members/access",
+            put(set_access_batch),
         )
         .route(
             "/applications/:application_id/teams/:team_id/members/:user_id/access",
@@ -61,6 +69,22 @@ impl From<AuthenticatedUser> for Actor {
 #[serde(deny_unknown_fields)]
 struct CreateResource {
     name: String,
+}
+
+#[derive(Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+struct MembershipBatch {
+    #[validate(length(min = 1, max = 100))]
+    user_ids: Vec<Uuid>,
+    membership: Membership,
+}
+
+#[derive(Deserialize, Validate)]
+#[serde(deny_unknown_fields)]
+struct AccessBatch {
+    #[validate(length(min = 1, max = 100))]
+    user_ids: Vec<Uuid>,
+    role: AccessRole,
 }
 
 #[derive(Deserialize, Validate)]
@@ -120,11 +144,34 @@ async fn create_team(
     Ok((StatusCode::CREATED, Json(team)))
 }
 
+async fn set_memberships(
+    State(state): State<AppState>,
+    ApiPath(scope): ApiPath<Scope>,
+    Confirmed(caller, input): Confirmed<MembershipBatch>,
+) -> ApiResult<StatusCode> {
+    state
+        .access
+        .set_membership(caller.into(), scope, &input.user_ids, input.membership)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn set_access_batch(
+    State(state): State<AppState>,
+    ApiPath(scope): ApiPath<Scope>,
+    Confirmed(caller, input): Confirmed<AccessBatch>,
+) -> ApiResult<StatusCode> {
+    state
+        .access
+        .set_access(caller.into(), scope, &input.user_ids, input.role)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn set_membership(
     State(state): State<AppState>,
-    caller: AuthenticatedUser,
     ApiPath((application_id, team_id, user)): ApiPath<(Uuid, Uuid, Uuid)>,
-    ValidatedJson(input): ValidatedJson<SetMembership>,
+    Confirmed(caller, input): Confirmed<SetMembership>,
 ) -> ApiResult<StatusCode> {
     state
         .access
@@ -134,7 +181,7 @@ async fn set_membership(
                 application_id,
                 team_id,
             },
-            user,
+            &[user],
             input.membership,
         )
         .await?;
@@ -143,9 +190,8 @@ async fn set_membership(
 
 async fn replace_assignments(
     State(state): State<AppState>,
-    caller: AuthenticatedUser,
     ApiPath((application_id, team_id, manager)): ApiPath<(Uuid, Uuid, Uuid)>,
-    ValidatedJson(input): ValidatedJson<Assignments>,
+    Confirmed(caller, input): Confirmed<Assignments>,
 ) -> ApiResult<StatusCode> {
     state
         .access
@@ -164,9 +210,8 @@ async fn replace_assignments(
 
 async fn set_access(
     State(state): State<AppState>,
-    caller: AuthenticatedUser,
     ApiPath((application_id, team_id, user)): ApiPath<(Uuid, Uuid, Uuid)>,
-    ValidatedJson(input): ValidatedJson<SetAccess>,
+    Confirmed(caller, input): Confirmed<SetAccess>,
 ) -> ApiResult<StatusCode> {
     state
         .access
@@ -176,7 +221,7 @@ async fn set_access(
                 application_id,
                 team_id,
             },
-            user,
+            &[user],
             input.role,
         )
         .await?;

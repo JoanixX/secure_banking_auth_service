@@ -22,6 +22,21 @@ fn require_super_admin(actor: Actor) -> ServiceResult<()> {
     Ok(())
 }
 
+fn validate_targets(actor: Actor, users: &[Uuid]) -> ServiceResult<()> {
+    if users.contains(&actor.id) {
+        return Err(ServiceError::AccessDenied);
+    }
+    if users.is_empty()
+        || users.len() > 100
+        || users.iter().collect::<HashSet<_>>().len() != users.len()
+    {
+        return Err(ServiceError::Validation(
+            "select 1 to 100 distinct accounts".into(),
+        ));
+    }
+    Ok(())
+}
+
 fn resource_name(name: &str) -> ServiceResult<&str> {
     let trimmed = name.trim();
     if trimmed.is_empty() || trimmed.chars().count() > 100 || trimmed.chars().any(char::is_control)
@@ -76,17 +91,15 @@ impl AccessService {
         &self,
         actor: Actor,
         scope: Scope,
-        user: Uuid,
+        users: &[Uuid],
         membership: Membership,
     ) -> ServiceResult<()> {
         require_super_admin(actor)?;
-        if actor.id == user {
-            return Err(ServiceError::AccessDenied);
-        }
+        validate_targets(actor, users)?;
         self.repo
-            .set_membership(actor, scope, user, membership)
+            .set_membership(actor, scope, users, membership)
             .await?;
-        info!(actor_id = %actor.id, ?scope, %user, ?membership, "team membership updated");
+        info!(actor_id = %actor.id, ?scope, count = users.len(), ?membership, "team membership updated");
         Ok(())
     }
 
@@ -117,14 +130,15 @@ impl AccessService {
         &self,
         actor: Actor,
         scope: Scope,
-        user: Uuid,
+        users: &[Uuid],
         role: AccessRole,
     ) -> ServiceResult<()> {
-        if actor.id == user || actor.role != UserRole::User {
+        if actor.role != UserRole::User {
             return Err(ServiceError::AccessDenied);
         }
-        self.repo.set_access(actor, scope, user, role).await?;
-        info!(actor_id = %actor.id, ?scope, %user, ?role, "application access updated");
+        validate_targets(actor, users)?;
+        self.repo.set_access(actor, scope, users, role).await?;
+        info!(actor_id = %actor.id, ?scope, count = users.len(), ?role, "application access updated");
         Ok(())
     }
 

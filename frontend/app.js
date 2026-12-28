@@ -174,13 +174,13 @@ function captureTokens(body) {
   if (body.refresh_token) session.refreshToken = body.refresh_token;
 }
 
-async function send(method, path, body, bearer) {
-  const url = elements.apiBase.value.replace(/\/$/, "") + path;
+async function send(method, path, body, bearer, base = elements.apiBase.value.replace(/\/$/, "")) {
+  const url = base + path;
   const headers = {};
   if (bearer) headers.Authorization = `Bearer ${bearer}`;
   if (body !== undefined && body !== null) headers["Content-Type"] = "application/json";
 
-  const request = { method, headers };
+  const request = { method, headers, redirect: "error" };
   if (body !== undefined && body !== null) request.body = JSON.stringify(body);
 
   try {
@@ -337,9 +337,31 @@ function block(label, payload) {
 }
 
 function setBusy(busy) {
-  for (const input of document.querySelectorAll("input, button")) {
+  for (const input of document.querySelectorAll("main input, main button")) {
     input.disabled = busy;
   }
+}
+
+function confirmInvitation(email) {
+  const dialog = document.getElementById("confirm-invite");
+  const recipient = document.getElementById("recipient");
+  const form = dialog.querySelector("form");
+  recipient.textContent = email;
+  dialog.returnValue = "";
+  dialog.showModal();
+  return new Promise(resolve => {
+    const timer = setTimeout(() => dialog.close("timeout"), 120000);
+    dialog.addEventListener("close", () => {
+      clearTimeout(timer);
+      const proof = dialog.returnValue === "issue" ? {
+        password: document.getElementById("proof-password").value,
+        totp: document.getElementById("proof-totp").value,
+      } : null;
+      form.reset();
+      recipient.textContent = "";
+      resolve(proof);
+    }, { once: true });
+  });
 }
 
 async function issueInvitation() {
@@ -349,12 +371,14 @@ async function issueInvitation() {
     return;
   }
   setBusy(true);
-  elements.notice.textContent = "Requesting invitation…";
+  const email = elements.email.value.trim();
+  elements.notice.textContent = "Signing in…";
   const login = await send("POST", "/api/v1/auth/login", {
     email: elements.adminEmail.value,
     password: elements.adminPassword.value,
     totp: elements.adminTotp.value,
-  });
+  }, null, base);
+  delete login.sent;
   elements.adminPassword.value = "";
   elements.adminTotp.value = "";
   const admin = login.body;
@@ -371,17 +395,25 @@ async function issueInvitation() {
   }
 
   try {
+    elements.notice.textContent = "Confirm the recipient with a fresh code.";
+    const proof = await confirmInvitation(email);
+    if (!proof) {
+      elements.notice.textContent = "Confirmation closed. No invitation was requested.";
+      return;
+    }
     const result = await send("POST", "/api/v1/admin/invitations",
-      { email: elements.email.value }, admin.access_token);
+      { email, proof }, admin.access_token, base);
     if (result.status === 201) {
       elements.invitation.value = result.body.invitation_token;
       elements.notice.textContent = "Invitation ready. Run the flow within 24 hours.";
+    } else if (result.status === 401) {
+      elements.notice.textContent = "Verification failed. Sign in again and use a different code for confirmation.";
     } else {
       elements.notice.textContent = "Invitation failed. " + describe(result);
     }
   } finally {
     const logout = await send("POST", "/api/v1/auth/logout",
-      { refresh_token: admin.refresh_token }, admin.access_token);
+      { refresh_token: admin.refresh_token }, admin.access_token, base);
     if (logout.status !== 204) {
       elements.notice.textContent += " Administrator sign-out could not be confirmed.";
     }

@@ -498,3 +498,45 @@ async fn handle_version_expiry_without_restoring_revoked_families() {
     let _: () = redis.set_ex(&key, 1, 60).await.unwrap();
     send(&lab.replica, get("/bff/session", &new), "", 401).await;
 }
+
+#[tokio::test]
+#[ignore = "requires Python Playwright, Chromium, PostgreSQL and Redis"]
+async fn invitation_demo_confirms_with_a_new_code_and_signs_out() {
+    let lab = Lab::new().await.expect("test services required");
+    let admin = lab.user(UserRole::Admin).await;
+    let seed = TotpStore::new(lab.pool.clone(), &support::test_config(15).mfa_key)
+        .provision(&admin.email)
+        .await
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        axum::serve(listener, lab.api.into_make_service())
+            .await
+            .unwrap()
+    });
+    let status = tokio::task::spawn_blocking(move || {
+        std::process::Command::new("python3")
+            .arg("-B")
+            .arg("tests/browser/invitations.py")
+            .env("INVITE_TEST_ORIGIN", origin)
+            .env("INVITE_TEST_EMAIL", admin.email)
+            .env("INVITE_TEST_PASSWORD", support::DEFAULT_PASSWORD)
+            .env("INVITE_TEST_SEED", seed)
+            .status()
+            .unwrap()
+    })
+    .await
+    .unwrap();
+    server.abort();
+    assert!(status.success());
+    let events: Vec<String> = sqlx::query_scalar(
+        "SELECT action FROM security_audit WHERE evidence_id IN
+         (SELECT id FROM invitations WHERE issued_by=$1) ORDER BY sequence",
+    )
+    .bind(admin.id)
+    .fetch_all(&lab.pool)
+    .await
+    .unwrap();
+    assert_eq!(events, ["invitation.issued", "invitation.redeemed"]);
+}

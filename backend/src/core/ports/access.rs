@@ -22,7 +22,7 @@ pub trait AccessRepository: Send + Sync {
         &self,
         actor: Actor,
         scope: Scope,
-        user: Uuid,
+        users: &[Uuid],
         membership: Membership,
     ) -> ServiceResult<()>;
     async fn replace_assignments(
@@ -36,7 +36,7 @@ pub trait AccessRepository: Send + Sync {
         &self,
         actor: Actor,
         scope: Scope,
-        user: Uuid,
+        users: &[Uuid],
         role: AccessRole,
     ) -> ServiceResult<()>;
     async fn members(&self, actor: Actor, scope: Scope) -> ServiceResult<Vec<Member>>;

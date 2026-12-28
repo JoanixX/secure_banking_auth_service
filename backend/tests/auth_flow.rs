@@ -54,7 +54,7 @@ async fn addresses_differing_only_in_case_are_the_same_account() {
         .request(
             "POST",
             "/api/v1/admin/invitations",
-            Some(json!({"email": "casey@bank.example"})),
+            Some(json!({"email":"casey@bank.example","proof":{"password":"issuer-password","totp":"123456"}})),
             Some(&access_token(&admin)),
         )
         .await;

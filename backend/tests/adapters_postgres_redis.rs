@@ -552,3 +552,86 @@ async fn invitations_require_a_live_issuer_and_an_unexpired_current_digest() {
     ));
     assert!(repo.find_by_email(&user.email).await.unwrap().is_none());
 }
+
+#[tokio::test]
+async fn suspended_issuer_cannot_change_or_redeem_pending_invitations() {
+    use secure_auth_service::domain::invitation::Invitation;
+
+    let Some(pool) = postgres().await else { return };
+    let repo = PgUserRepository::new(pool.clone());
+    let issuer = repo
+        .create(&User::new(
+            unique_email("issuer"),
+            String::new(),
+            UserRole::Admin,
+        ))
+        .await
+        .unwrap();
+    let recipient = User::new(unique_email("recipient"), String::new(), UserRole::User);
+    let mut invitation = Invitation {
+        id: Uuid::new_v4(),
+        email: recipient.email.clone(),
+        issued_by: issuer.id,
+        token_hash: Uuid::new_v4().to_string(),
+        expires_at: Utc::now() + Duration::hours(1),
+    };
+    repo.issue_invitation(&invitation).await.unwrap();
+    let first = invitation.id;
+    invitation.id = Uuid::new_v4();
+    invitation.token_hash = Uuid::new_v4().to_string();
+    repo.issue_invitation(&invitation).await.unwrap();
+    sqlx::query("UPDATE users SET incident_blocked=true WHERE id=$1")
+        .bind(issuer.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        repo.create_invited(&recipient, &invitation.token_hash)
+            .await,
+        Err(ServiceError::InvalidInvitation)
+    ));
+    assert!(matches!(
+        repo.revoke_invitation(invitation.id, issuer.id).await,
+        Err(ServiceError::PermissionDenied(_))
+    ));
+    assert!(matches!(
+        repo.issue_invitation(&invitation).await,
+        Err(ServiceError::PermissionDenied(_))
+    ));
+    repo.check_invitation(&recipient.email, &invitation.token_hash)
+        .await
+        .unwrap();
+    assert!(repo
+        .find_by_email(&recipient.email)
+        .await
+        .unwrap()
+        .is_none());
+    let other = repo
+        .create(&User::new(
+            unique_email("backup"),
+            String::new(),
+            UserRole::Admin,
+        ))
+        .await
+        .unwrap();
+    repo.revoke_invitation(invitation.id, other.id)
+        .await
+        .unwrap();
+    let events: Vec<(String, Uuid, Uuid)> = sqlx::query_as(
+        "SELECT action, actor_id, evidence_id FROM security_audit
+         WHERE subject_id=$1 AND action LIKE 'invitation.%' ORDER BY sequence",
+    )
+    .bind(issuer.id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        events,
+        [
+            ("invitation.issued".into(), issuer.id, first),
+            ("invitation.replaced".into(), issuer.id, first),
+            ("invitation.issued".into(), issuer.id, invitation.id),
+            ("invitation.revoked".into(), other.id, invitation.id),
+        ]
+    );
+}

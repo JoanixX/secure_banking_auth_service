@@ -16,12 +16,16 @@ async fn administrator(app: &TestApp) -> String {
     )
 }
 
+fn proof() -> Value {
+    json!({"password":DEFAULT_PASSWORD,"totp":"123456"})
+}
+
 async fn issue(app: &TestApp, token: &str) -> Value {
     let (status, body) = app
         .request(
             "POST",
             ISSUE,
-            Some(json!({"email": DEFAULT_EMAIL})),
+            Some(json!({"email": DEFAULT_EMAIL, "proof":proof()})),
             Some(token),
         )
         .await;
@@ -58,7 +62,14 @@ async fn only_administrators_can_issue_or_cancel_invitations() {
         assert_eq!(app.request("POST", &revoke, None, token).await.0, expected);
     }
     assert_eq!(
-        app.request("POST", &revoke, None, Some(&admin)).await.0,
+        app.request(
+            "POST",
+            &revoke,
+            Some(json!({"proof": proof()})),
+            Some(&admin)
+        )
+        .await
+        .0,
         StatusCode::NO_CONTENT
     );
     let (status, body) = app
@@ -77,7 +88,14 @@ async fn enrollment_binds_the_address_rejects_privilege_fields_and_consumes_once
     let current = issue(&app, &admin).await;
     let revoke_old = format!("{ISSUE}/{}/revoke", old["id"].as_str().unwrap());
     assert_eq!(
-        app.request("POST", &revoke_old, None, Some(&admin)).await.0,
+        app.request(
+            "POST",
+            &revoke_old,
+            Some(json!({"proof": proof()})),
+            Some(&admin)
+        )
+        .await
+        .0,
         StatusCode::BAD_REQUEST
     );
     let mut wrong = registration(&current);
@@ -111,7 +129,7 @@ async fn enrollment_binds_the_address_rejects_privilege_fields_and_consumes_once
         .request(
             "POST",
             ISSUE,
-            Some(json!({"email": DEFAULT_EMAIL})),
+            Some(json!({"email": DEFAULT_EMAIL, "proof":proof()})),
             Some(&admin),
         )
         .await;
@@ -148,4 +166,36 @@ async fn bootstrap_creates_an_admin_once_and_never_promotes_an_existing_user() {
         .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(profile["role"], "user");
+}
+
+#[tokio::test]
+async fn missing_or_rejected_proof_cannot_replace_or_revoke_an_invitation() {
+    let app = TestApp::new();
+    let admin = administrator(&app).await;
+    let invitation = issue(&app, &admin).await;
+    let revoke = format!("{ISSUE}/{}/revoke", invitation["id"].as_str().unwrap());
+    for (path, mut body) in [
+        (ISSUE, json!({"email": DEFAULT_EMAIL})),
+        (revoke.as_str(), json!({})),
+    ] {
+        let send = |value| app.request("POST", path, Some(value), Some(&admin));
+        assert_eq!(send(body.clone()).await.0, StatusCode::BAD_REQUEST);
+        body["proof"] = json!({"password":"rejected-secret","totp":"123456"});
+        let (status, error) = send(body.clone()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!(!error.to_string().contains("rejected-secret"));
+        body["proof"] = json!({"password":DEFAULT_PASSWORD});
+        assert_eq!(send(body.clone()).await.0, StatusCode::UNAUTHORIZED);
+        body["proof"] = proof();
+        body["proof"]["actor_id"] = json!("untrusted-id");
+        let (status, error) = send(body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert!(!error.to_string().contains("untrusted-id"));
+    }
+    assert_eq!(
+        app.request("POST", REGISTER, Some(registration(&invitation)), None)
+            .await
+            .0,
+        StatusCode::CREATED
+    );
 }

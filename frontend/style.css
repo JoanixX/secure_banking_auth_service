@@ -272,3 +272,18 @@ pre {
     background: #eef1f6;
   }
 }
+
+dialog {
+  width: min(28rem, 92vw);
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 1.25rem;
+  overflow-wrap: anywhere;
+}
+
+dialog::backdrop { background: rgb(0 0 0 / 70%); }
+dialog label { margin-top: 1rem; }
+dialog input { min-width: 0; }
+dialog .actions { flex-wrap: wrap; }

@@ -54,7 +54,7 @@ fn to_internal(error: sqlx::Error) -> ServiceError {
 async fn require_issuer(tx: &mut sqlx::PgConnection, actor: Uuid) -> ServiceResult<()> {
     sqlx::query(
         "SELECT 1 FROM users u JOIN role_permissions p ON p.role = u.role
-         WHERE u.id = $1 AND u.is_active AND u.role IN ('admin', 'super_admin')
+         WHERE u.id = $1 AND u.is_active AND NOT u.incident_blocked AND u.role IN ('admin', 'super_admin')
            AND p.permission = 'users:write' FOR SHARE OF u, p",
     )
     .bind(actor)
@@ -167,11 +167,11 @@ impl UserRepository for PgUserRepository {
 
     async fn create_invited(&self, user: &User, token_hash: &str) -> ServiceResult<User> {
         let mut tx = self.pool.begin().await.map_err(to_internal)?;
-        let issuer: Uuid = sqlx::query_scalar(
+        let (issuer, invitation): (Uuid, Uuid) = sqlx::query_as(
             "UPDATE invitations SET consumed_at = clock_timestamp()
              WHERE email = $1 AND token_hash = $2 AND consumed_at IS NULL
                AND revoked_at IS NULL AND expires_at > clock_timestamp()
-             RETURNING issued_by",
+             RETURNING issued_by, id",
         )
         .bind(&user.email)
         .bind(token_hash)
@@ -186,6 +186,15 @@ impl UserRepository for PgUserRepository {
                 other => other,
             })?;
         let created = insert_user(&mut *tx, user).await?;
+        sqlx::query(
+            "INSERT INTO security_audit(subject_id,action,evidence_id)
+             VALUES ($1,'invitation.redeemed',$2)",
+        )
+        .bind(created.id)
+        .bind(invitation)
+        .execute(&mut *tx)
+        .await
+        .map_err(to_internal)?;
         tx.commit().await.map_err(to_internal)?;
         Ok(created)
     }

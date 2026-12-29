@@ -202,18 +202,20 @@ impl BrowserStore {
         let c = &pair.claims;
         if c.user_id()? != user
             || (c.role.requires_mfa() && !c.mfa_verified)
-            || revocations.is_jti_revoked(&c.jti).await?
+            || revocations.has_cached_denial(c.jti).await?
         {
             return Ok(None);
         }
         if sqlx::query(
             "SELECT id FROM users WHERE id=$1 AND security_epoch=$2 AND role=$3 AND token_version=$4
-                AND is_active AND NOT incident_blocked FOR SHARE",
+                AND is_active AND NOT incident_blocked
+                AND NOT EXISTS (SELECT 1 FROM revoked_access_tokens WHERE jti=$5) FOR SHARE",
         )
         .bind(user)
         .bind(c.security_epoch)
         .bind(c.role.as_str())
         .bind(c.ver)
+        .bind(c.jti)
         .fetch_optional(&mut *tx)
         .await?
         .is_none()

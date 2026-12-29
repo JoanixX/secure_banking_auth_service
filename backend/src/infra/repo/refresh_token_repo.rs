@@ -8,6 +8,8 @@ use crate::core::error::{ServiceError, ServiceResult};
 use crate::core::ports::RefreshTokenRepository;
 use crate::domain::session::{RefreshTokenRecord, RevocationReason};
 
+const CLEANUP_BATCH: i64 = 500;
+
 pub struct PgRefreshTokenRepository {
     pool: PgPool,
 }
@@ -15,6 +17,41 @@ pub struct PgRefreshTokenRepository {
 impl PgRefreshTokenRepository {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
+    }
+
+    /// Let replicas divide cleanup work without waiting on each other's
+    /// rows. Keep a minute of clock skew margin beyond the signed expiry.
+    pub async fn prune_denials(&self) -> ServiceResult<u64> {
+        let removed = sqlx::query(
+            "WITH expired AS (
+                 SELECT jti FROM revoked_access_tokens
+                 WHERE expires_at <= now() - interval '1 minute'
+                 ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED
+             )
+             DELETE FROM revoked_access_tokens r USING expired e WHERE r.jti=e.jti",
+        )
+        .bind(CLEANUP_BATCH)
+        .execute(&self.pool)
+        .await
+        .map_err(to_internal)?;
+        Ok(removed.rows_affected())
+    }
+
+    pub fn start_denial_cleanup(self) {
+        use std::time::Duration;
+        tokio::spawn(async move {
+            loop {
+                let delay = match self.prune_denials().await {
+                    Ok(count) if count == CLEANUP_BATCH as u64 => Duration::from_millis(250),
+                    Ok(_) => Duration::from_secs(30),
+                    Err(_) => {
+                        tracing::warn!("Access token denial cleanup deferred");
+                        Duration::from_secs(30)
+                    }
+                };
+                tokio::time::sleep(delay).await;
+            }
+        });
     }
 }
 
@@ -147,6 +184,60 @@ impl RefreshTokenRepository for PgRefreshTokenRepository {
 
         tx.commit().await.map_err(to_internal)?;
         Ok(true)
+    }
+
+    async fn logout(
+        &self,
+        user_id: Uuid,
+        jti: Uuid,
+        expires_at: DateTime<Utc>,
+        refresh_hash: Option<&str>,
+    ) -> ServiceResult<()> {
+        let mut tx = self.pool.begin().await.map_err(to_internal)?;
+        // Rotation takes a shared account lock. Take the exclusive lock
+        // before resolving the family so its latest successor is visible.
+        if refresh_hash.is_some() {
+            sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
+                .bind(user_id)
+                .fetch_optional(&mut *tx)
+                .await
+                .map_err(to_internal)?
+                .ok_or(ServiceError::TokenRevoked)?;
+        }
+        let audit = sqlx::query(
+            "WITH denied AS (
+                INSERT INTO revoked_access_tokens(jti,expires_at)
+                SELECT $1,$2 WHERE $2::timestamptz > clock_timestamp()
+                ON CONFLICT (jti) DO NOTHING RETURNING jti
+             )
+             INSERT INTO security_audit(subject_id,actor_id,action)
+             SELECT $3,$3,'access.logout' FROM denied",
+        )
+        .bind(jti)
+        .bind(expires_at)
+        .bind(user_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(to_internal)?;
+        if audit.rows_affected() == 0 {
+            return Err(ServiceError::TokenRevoked);
+        }
+
+        if let Some(hash) = refresh_hash {
+            // A foreign or unknown digest has the same effect as omitting it.
+            sqlx::query(
+                "UPDATE refresh_tokens SET revoked_at=clock_timestamp(),revoked_reason='logout'
+                 WHERE user_id=$1 AND revoked_at IS NULL AND family_id=(
+                    SELECT family_id FROM refresh_tokens WHERE user_id=$1 AND token_hash=$2
+                 )",
+            )
+            .bind(user_id)
+            .bind(hash)
+            .execute(&mut *tx)
+            .await
+            .map_err(to_internal)?;
+        }
+        tx.commit().await.map_err(to_internal)
     }
 
     async fn revoke_family(

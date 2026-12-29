@@ -52,10 +52,10 @@ impl Provider {
              SELECT $1,$2,c.id,u.id,$5,now()+interval '24 hours',now()+$6*interval '1 second'
              FROM oauth_clients c CROSS JOIN users u
              WHERE c.id=$3 AND c.disabled_at IS NULL AND u.id=$4 AND u.is_active
-                AND NOT u.incident_blocked AND u.security_epoch=$7 AND u.role=$8
+                AND NOT u.incident_blocked AND u.security_epoch=$7 AND u.role=$8 AND u.token_version=$9
              FOR SHARE OF c,u ON CONFLICT (sid) DO NOTHING RETURNING id")
             .bind(sid).bind(issuer).bind(client.id).bind(grant.sub).bind(Json(stored))
-            .bind(seconds as f64).bind(grant.security_epoch).bind(grant.role.as_str())
+            .bind(seconds as f64).bind(grant.security_epoch).bind(grant.role.as_str()).bind(grant.ver)
             .fetch_optional(&mut *tx).await?;
         let Some(id) = id else { return Ok(None) };
         // Serialize initial consent with team edits. A withdrawal that has
@@ -115,10 +115,15 @@ impl Provider {
         .bind(family.id)
         .fetch_optional(&mut *tx)
         .await?;
-        sqlx::query("SELECT id FROM users WHERE id=$1 FOR SHARE")
+        if sqlx::query("SELECT id FROM users WHERE id=$1 AND token_version=$2 FOR SHARE")
             .bind(family.grant_data.sub)
-            .fetch_one(&mut *tx)
-            .await?;
+            .bind(family.grant_data.ver)
+            .fetch_optional(&mut *tx)
+            .await?
+            .is_none()
+        {
+            return Ok(None);
+        }
         // Lock the family before looking at the spent flag. A concurrent
         // exchange must observe the winning transaction's successor.
         let active: bool = sqlx::query_scalar(

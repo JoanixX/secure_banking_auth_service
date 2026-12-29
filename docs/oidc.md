@@ -173,8 +173,10 @@ proof of user presence.
   of duties. This endpoint performs no money movement.
 - The access audience is `urn:bank:application:{application_id}`. Online checks
   compare it with the active client, requested team, granted scopes, live
-  membership, user status, role, incident epoch and Redis version. A missing
-  live session denies access. The decision has a three-second timeout.
+  membership, user status, role, incident epoch and the current PostgreSQL
+  [account revision](architecture.md#durable-revocation). A stale account
+  mirror can be repaired. A missing Redis live session denies access.
+  The decision has a three-second timeout.
   Offline verification alone cannot observe replay, logout, grant edits,
   client disablement or suspension. Never use it alone for sensitive actions.
 - A super administrator can rotate signing keys via

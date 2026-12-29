@@ -182,7 +182,10 @@ impl<T: DeserializeOwned + Validate + Send> FromRequest<AppState> for Confirmed<
             .auth
             .step_up(caller.user_id, &proof.password, proof.totp.as_deref(), peer)
             .await?;
-        if user.role != caller.role || user.security_epoch != caller.claims.security_epoch {
+        if user.role != caller.role
+            || user.security_epoch != caller.claims.security_epoch
+            || user.token_version != caller.claims.ver
+        {
             return Err(ServiceError::TokenRevoked.into());
         }
         Ok(Self(caller, change))

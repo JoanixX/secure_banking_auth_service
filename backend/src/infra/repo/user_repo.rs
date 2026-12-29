@@ -222,6 +222,19 @@ impl UserRepository for PgUserRepository {
         row.as_ref().map(map_user).transpose()
     }
 
+    async fn find_for_session(&self, id: Uuid, jti: Uuid) -> ServiceResult<Option<User>> {
+        let row = sqlx::query(&format!(
+            "SELECT {COLUMNS} FROM users WHERE id=$1
+             AND NOT EXISTS (SELECT 1 FROM revoked_access_tokens WHERE jti=$2)"
+        ))
+        .bind(id)
+        .bind(jti)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(to_internal)?;
+        row.as_ref().map(map_user).transpose()
+    }
+
     async fn list(&self, limit: i64, offset: i64) -> ServiceResult<Vec<User>> {
         let rows = sqlx::query(&format!(
             "SELECT {COLUMNS} FROM users ORDER BY created_at DESC, id LIMIT $1 OFFSET $2"

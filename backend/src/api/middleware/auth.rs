@@ -75,14 +75,7 @@ async fn authorize(
         return Err(ServiceError::TokenRevoked.into());
     }
 
-    // One counter retires an unbounded number of tokens, which is how a
-    // password change, a role change, a deactivation or a detected theft takes
-    // effect before the access-token lifetime runs out.
-    if claims.ver < state.revocations.token_version(user_id).await? {
-        return Err(ServiceError::TokenRevoked.into());
-    }
-
-    // A Redis restart must never clear an incident suspension.
+    // Check the live account revision and incident epoch even on cache hits.
     state.auth.check_session(user_id, &claims).await?;
     Ok(AuthenticatedUser {
         user_id,

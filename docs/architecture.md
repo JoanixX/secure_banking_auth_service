@@ -74,7 +74,7 @@ order them. A stale or future revision fails even if Redis is empty.
    The service still needs a live OAuth session marker and checks the
    individual first-party bearer deny list.
 
-### Delivery and operations
+### Account revision delivery and operations
 
 The caller tries delivery for up to 900 ms after commit. Each Tokio worker
 polls every 250 ms when idle and drains available work immediately. Both
@@ -101,9 +101,48 @@ every sensitive resource within ten seconds of an accepted decision. Local
 tests cover failed delivery, duplicate workers, replay, rollback and eviction.
 They do not establish an end-to-end latency bound. Already authorized work
 can finish. External services that verify only signatures miss revocation.
-Losing a Redis-only `revoked:jti:<id>` entry can restore an individually
-signed-out access token until expiration. Permission cache freshness is a
-separate concern.
+Permission cache freshness is a separate concern.
+
+### Individual logout
+
+A customer signs out on a shared workstation and keeps a phone signed in.
+The workstation sends its bearer and refresh credential to
+[the logout endpoint](API.md#individual-logout). The phone's independent
+family and access token keep working. The account revision stays unchanged.
+
+1. Axum verifies the first-party JWT before accepting its subject, UUID
+   `jti` and exclusive `exp`. A known Redis denial ends the request early.
+   On a miss, the existing account query uses an indexed `NOT EXISTS`
+   against `revoked_access_tokens` on the primary. This adds an index
+   lookup without another network round trip. Browser resumption also
+   checks the durable denial before renewing a sealed pair.
+2. SQLx writes only the UUID and expiry to the temporary deny list. A
+   unique insert gates the append-only `access.logout` event with subject
+   and actor IDs. A duplicate cannot add another event or close a different
+   family. The audit omits the bearer, refresh digest and token ID.
+3. When the request includes a refresh credential, the transaction locks
+   the account before looking up the digest. Rotation takes a shared lock
+   on the same account. If rotation commits first, withdrawal includes its
+   successor. If withdrawal commits first, rotation cannot consume a revoked
+   row. Both the lookup and update restrict the family to the caller. Any
+   write failure rolls back the entire decision.
+4. After commit, the service spends up to 500 ms caching a positive denial
+   under `revoked:jti:<uuid>` with `SET EXAT` at the signed expiration.
+   A failed cache write logs a warning. Individual denials need no delivery
+   queue because every miss already checks PostgreSQL. Redis availability
+   remains mandatory during request authentication. A dependency error
+   cannot turn a failed check into an authorization.
+5. Each replica runs a Tokio cleanup task. It removes up to 500 rows per
+   transaction with `FOR UPDATE SKIP LOCKED` using the expiry index. Full
+   batches repeat after 250 ms. Smaller batches and failures wait 30 seconds.
+   The database retains denials for at least one minute beyond expiry to
+   absorb small clock differences. Keep service and database clocks in sync.
+   Delayed cleanup uses space without extending a JWT's lifetime.
+
+The guarantee starts at commit for subsequent online checks. An authorized
+request can finish. Closing a refresh family does not retract other bearers
+already minted from it. Use global withdrawal when the affected token set is
+unknown. OAuth and service credentials keep their separate revocation flows.
 
 ### Upgrade through migration 0017
 
@@ -121,6 +160,22 @@ rotate. Confirm a pre-upgrade bearer fails and a new one succeeds. Keep
 the migration and audit history after cutover. Reverting the source cannot
 restore retired credentials. For recovery, drain traffic and roll forward
 with a compatible verifier. Restoring an older snapshot can revive credentials.
+
+### Upgrade through migration 0018
+
+After 0017, drain old writers and verifiers, apply `0018_individual_logout.sql`
+and restart all instances with the new checks. The migration adds an empty
+table and an expiry index. It preserves existing users, account revisions,
+refresh families and outbox rows. Previously issued first-party JWTs already
+carry UUID strings. Their JSON format stays the same.
+
+Pre-upgrade individual denials exist only in Redis. Preserve those keys
+until the last legacy access token expires. For a cutover without reliance
+on that cache, stop legacy issuance and wait the longest previously issued
+access lifetime plus clock skew before reopening protected traffic. If cache
+history is uncertain, use the drained cutover. Older binaries ignore durable
+denials. Keep the table and audit, isolate traffic and roll forward with a
+compatible verifier if recovery is needed.
 
 ## Roles in the token, permissions outside it
 

@@ -56,16 +56,33 @@ runner exposes only `/health`, `/demo/replay` and `/demo/logout`.
 `GET /api/v1/admin/users` accepts `limit` (default 50, clamped to 1–100) and
 `offset` (default 0) as query parameters.
 
-`POST /api/v1/auth/logout` requires a JSON body. Send `{}` to deny only the
-current access token, or include `refresh_token` to close the rotation chain it
-belongs to as well. `POST /api/v1/auth/logout-all` takes no body and ends every
-session the caller holds, on every device.
+### Individual logout
+
+`POST /api/v1/auth/logout` requires the caller's bearer and a JSON body.
+
+| Body | Effect after 204 |
+| --- | --- |
+| `{}` | Deny only the presented JWT. A valid refresh credential can still issue a new pair. |
+| `{"refresh_token":"<current refresh token>"}` | Also close the matching refresh family if the caller owns it. Unknown and foreign values reveal nothing about ownership. |
+
+Send both credentials in one request when retiring a device. A repeat with
+the denied bearer returns `401 token_revoked` while the JWT is otherwise
+valid. A second call cannot add a refresh credential to the first decision.
+The API keeps other access tokens valid, including tokens already issued by
+the same family. Clear local credentials on sign-out. If ownership is uncertain
+or an earlier request may have omitted the refresh token, authenticate again
+and use `POST /api/v1/auth/logout-all` with no body.
+
+A 204 confirms PostgreSQL committed the denial and `access.logout` audit
+event, even if caching the denial failed. A Redis outage during authorization
+blocks the request. See the [0018 upgrade notes](architecture.md#upgrade-through-migration-0018).
+
+### Global withdrawal
 
 A successful global withdrawal means PostgreSQL committed the new account
 revision and session changes. A delayed Redis update can retry automatically.
 If a response is lost, inspect the audit and session history before repeating
 the command. A second withdrawal can close sessions opened in the meantime.
-Ordinary logout still relies on Redis for the individual bearer deny entry.
 
 Migration 0017 replaces the private JWT claim `ver` with `rev`. Treat tokens
 as opaque. Discard old access tokens and rotate an unspent standalone refresh

@@ -89,8 +89,9 @@ operator and target. The transaction UUID is unique evidence for this
 action, even after a Redis restore. This grants no lasting elevation.
 An invalid or spent assertion returns 401. Start again for a new operation.
 
-Redis token version invalidation follows the database commit. A failure
-there can leave access tokens valid after refresh sessions have closed.
+The same commit advances the [account revision](architecture.md#durable-revocation).
+A 204 can precede Redis delivery. Any later online authorization reads the
+durable revision. A cache miss cannot downgrade a sealed pair.
 After a timeout or server error check the audit trail and active sessions
 before making another request. A new revocation could affect later logins.
 The [bearer API](API.md#administrative-step-up) has separate proof rules.
@@ -116,10 +117,9 @@ Self-service sign-out and device removal stay available without a passkey.
   seconds of access expiry, or after expiry, consumes the current row and
   commits the successor and encrypted replacement together. A retry sees
   the new pair. This does not make an external refresh replay safe.
-- Resumption verifies Redis revocation state, active status, role, security
-  epoch, incident status and the live refresh row. The usual bearer middleware
-  verifies the internal JWT and protected routes use existing permission
-  checks. Each resume updates the idle deadline on the browser and unspent
+- Resumption verifies Redis revocation state, active status, role, account
+  revision, security epoch, incident status and the live refresh row. The bearer
+  middleware verifies the internal JWT. Routes apply permission checks. Each resume updates the idle deadline on the browser and unspent
   refresh row. Sessions expire after 30 minutes idle or 12 hours total.
   There is no background keepalive. The page hides the account at the last
   known deadline. Activity in another tab may extend server-side idle time.

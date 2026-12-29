@@ -65,7 +65,7 @@ verification succeeds.
 | Stolen operator session | Fresh WebAuthn assertion for portal directory revocation. Fresh operator proof for bearer writes to account privileges, invitations, memberships and grants. | Passwords remain replayable. Protect clients against phishing and same-origin script compromise. |
 | Browser session theft or forgery | Secure, HttpOnly, Strict cookie, exact Origin on writes, session-bound CSRF and encrypted server-side tokens. Idle limit of 30 minutes and absolute limit of 12 hours. | Cookie replay and same-origin script abuse remain possible. Isolate keys and test revocation under load. |
 | Refresh theft or replay | Hashed single-use refresh tokens, atomic rotation and family revocation. A concurrent duplicate can terminate the family. | Serialize refresh on the client, require reauthentication on ambiguous replay, and evaluate sender binding before permitting retry recovery. |
-| Access theft and stale decisions | First-party HS256 JWTs default to 15 minutes. Delegated RS256 JWTs require a live Redis session and expire in five minutes. Missing Redis keys imply no deny entry and a version of zero. | Incident epochs are durable. General Redis revocations still need durable versions and multi-region containment tests. |
+| Access theft and stale decisions | First-party HS256 JWTs default to 15 minutes. Delegated RS256 access tokens require a live Redis session and expire in five minutes. PostgreSQL enforces account revisions and incident epochs on protected reads. | Loss of a single-token deny entry can restore that bearer until expiry. Test containment across regions and in-flight writes. |
 | Cross-application or delegated privilege | Delegated tokens bind client, application audience and scope. Code exchange requires S256 PKCE. Online checks enforce current team grants and durable offline session revocation. | Object-level checks in resource services, sender binding and durable replay protection across failover. |
 | Service credential theft | Separate service identities, report audiences, issuance budgets, secret rotation and online token revocation. | Sender binding, coordinated rotation without interruption and audit retention. |
 | Incident handling and audit | PostgreSQL incident history, a priority test inbox, reauthenticated voting, durable suspension and assisted password recovery. | Independent evidence verification, immutable export, production delivery and formal retention. |
@@ -92,17 +92,19 @@ user's next refresh presents an already-consumed token, or the real user uses it
 first and the attacker's attempt does. Either way the service sees one token
 exchanged twice. An accidental retry can also cause this event.
 
-It cannot tell which party is the thief, so it does not try. The whole family is
-revoked, the user's token version is incremented, and both sides have to sign in
-again. The legitimate user loses one session; the attacker loses their foothold.
+The service cannot identify which party has the stolen credential. It
+closes the family and advances the account revision. Both presenters must
+authenticate again to replace that chain.
 For a single assigned team, a replay also requests manager review.
-Other refresh families can still renew if the account remains active. Access
-tokens from those sessions are also retired by the user-wide version bump.
+Other standalone first-party refresh families can still renew if the account
+remains active. The revision change retires outstanding user access tokens,
+browser sessions and delegated grants. Replaying a family that is already
+closed cannot advance the revision again.
 
-The race is closed in the database rather than in Rust: rotation is a
-conditional `UPDATE ... WHERE used_at IS NULL` inside a transaction, so two
-simultaneous refreshes of the same token cannot both succeed. Exactly one wins
-and the other is handled as a reuse.
+PostgreSQL serializes rotation with a conditional
+`UPDATE ... WHERE used_at IS NULL` inside a transaction. Two simultaneous
+refreshes of the same token cannot both succeed. The losing request triggers
+reuse handling.
 
 ### An access token can be withdrawn before it expires
 
@@ -113,17 +115,18 @@ recovery, even after Redis loses its state.
 
 A JWT is a signed statement about the past, and its holder cannot be made to
 forget it. That is the well-known cost of stateless tokens, and it is why every
-access token carries session claims including `jti`, `ver` and `mfa_verified`.
+access token carries session claims including `jti`, `rev` and `mfa_verified`.
 
 `jti` is a unique token id. Denying one specific token — a sign-out — writes
 `revoked:jti:<id>` to Redis with a TTL equal to the token's remaining life, so
 the entry disappears exactly when it stops meaning anything and the deny list
 cannot grow without bound.
 
-`ver` is the user's token version at issuance. Redis holds the current version
-per user, and any token carrying a lower one is refused. This is the lever that
-retires an unbounded number of live tokens with a single increment, and it is
-pulled by every event that should end a user's access at once:
+`rev` must equal the current PostgreSQL account revision. The service
+commits the revision, session withdrawals, audit and a pending Redis update
+together. Every instance checks PostgreSQL even when Redis has a cached
+revision. A lost update or an empty cache cannot restore account-wide access.
+See [delivery, failure handling and rollout](docs/architecture.md#durable-revocation).
 
 | Event | Effect |
 |---|---|
@@ -162,12 +165,13 @@ A moderator can inspect the user directory with a live session. To end
 someone else's sessions in the [portal](docs/browser-sessions.md#administrative-step-up),
 the moderator must confirm the selected account with a registered passkey.
 The proof is valid once for that browser, action and target. PostgreSQL
-commits a unique audit record and session withdrawal together. Redis then
-invalidates issued access tokens. A failure between these steps can leave
-access tokens usable until invalidation or expiry.
+commits a unique audit record and session withdrawal together. Redis delivery
+can finish asynchronously after the operator receives success.
 
-**Client migration required.** Apply SQLx migrations through 0016, refresh cached
-portal pages and update [bearer clients](docs/API.md#administrative-step-up).
+**Client migration required.** Drain old instances before SQLx migration 0017.
+Discard cached access tokens. Browser users sign in again and OAuth clients
+need fresh consent. Valid standalone first-party refresh tokens can rotate.
+Refresh cached portal pages and update [bearer clients](docs/API.md#administrative-step-up).
 Changing a global role, account status, permissions, team membership,
 assignments or application access requires the operator's current password
 in `proof`. The same applies to revoking sessions and issuing, replacing or
@@ -460,8 +464,9 @@ Specifically:
   and MFA for additional roles remain pending. Password and TOTP login
   remains vulnerable to phishing even after a user registers a passkey.
   The provisioning operator can see the seed and must be trusted.
-- **Nothing here has been load tested.** No throughput or latency figure is
-  claimed anywhere in this repository, because none has been measured.
+- **Load testing remains pending.** Local fault tests exercise revocation
+  recovery. The ten-second containment target still needs validation across
+  resource services, partitions and failover.
 - **Private Compose uses a development database password.** Keep this stack
   on loopback. The separate portfolio deployment generates dedicated secrets.
 - **The API flow demo at port 8080 keeps tokens in page memory.** Reserve it

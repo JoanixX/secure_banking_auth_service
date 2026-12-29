@@ -55,6 +55,7 @@ fn owner(caller: &AuthenticatedUser, browser: Browser) -> Owner {
         user: caller.user_id,
         session: browser.id,
         epoch: caller.claims.security_epoch,
+        version: caller.claims.ver,
         role: caller.role,
     }
 }
@@ -94,7 +95,10 @@ async fn verify(
         .step_up(owner.user, &proof.password, proof.totp.as_deref(), ip)
         .await
         .map_err(Failure::Proof)?;
-    if user.role != owner.role || user.security_epoch != owner.epoch {
+    if user.role != owner.role
+        || user.security_epoch != owner.epoch
+        || user.token_version != owner.version
+    {
         return Err(Failure::SignedOut);
     }
     Ok(user.email)
@@ -205,8 +209,6 @@ pub(super) async fn revoke_sessions(
             input.credential,
         )
         .await?;
-    // The durable withdrawal has committed. Report success only after
-    // short-lived access tokens have been invalidated in Redis as well.
-    state.auth.invalidate_issued_tokens(target).await?;
+    state.auth.propagate_revocation(target).await;
     Ok(StatusCode::NO_CONTENT)
 }

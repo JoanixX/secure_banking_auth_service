@@ -172,7 +172,7 @@ pub(super) async fn decide(
                 sub: user.id,
                 role: user.role,
                 security_epoch: user.security_epoch,
-                ver: state.revocations.token_version(user.id).await?,
+                ver: user.token_version,
                 auth_time: Utc::now().timestamp(),
                 scope: input.scope,
                 nonce: input.nonce,

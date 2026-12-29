@@ -1,31 +1,23 @@
 use async_trait::async_trait;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Utc};
 use redis::AsyncCommands;
 use uuid::Uuid;
 
 use crate::core::error::{ServiceError, ServiceResult};
 use crate::core::ports::RevocationStore;
 
-/// Redis-backed revocation state.
-///
-/// Two kinds of entry live here, and both are chosen so that revocation costs
-/// one key lookup on the request path rather than a query:
-///
-/// * `revoked:jti:<jti>` denies one specific access token.
-/// * `ver:user:<id>` is a counter; every access token a user holds that carries
-///   a lower version is denied.
-///
-/// Both carry a TTL equal to the longest time the information can still matter,
-/// so the store's size is bounded by traffic in that window and nothing has to
-/// sweep it. Redis expiry is doing the garbage collection that a revocation
-/// table in Postgres would need a cron job for.
+mod outbox;
+
+/// Redis owns the single-token deny list and mirrors account revisions.
+/// Only PostgreSQL can allocate a new revision.
 pub struct RedisRevocationStore {
     client: redis::Client,
+    pool: sqlx::PgPool,
 }
 
 impl RedisRevocationStore {
-    pub fn new(client: redis::Client) -> Self {
-        Self { client }
+    pub fn new(client: redis::Client, pool: sqlx::PgPool) -> Self {
+        Self { client, pool }
     }
 
     async fn connection(&self) -> ServiceResult<redis::aio::MultiplexedConnection> {
@@ -39,8 +31,27 @@ impl RedisRevocationStore {
         format!("revoked:jti:{jti}")
     }
 
-    fn version_key(user_id: Uuid) -> String {
-        format!("ver:user:{user_id}")
+    // Lua numbers exactly represent every revision allowed by the SQL check.
+    // A stale worker can acknowledge a superseded event. A request using
+    // that same revision must be rejected. Never extend the TTL on replay.
+    async fn publish(&self, user: Uuid, version: i64) -> ServiceResult<bool> {
+        let result = tokio::time::timeout(std::time::Duration::from_millis(500), async {
+            let mut conn = self.connection().await?;
+            redis::Script::new(
+                "local v = tonumber(ARGV[1])
+                 local old = tonumber(redis.call('GET', KEYS[1]) or '0')
+                 if old > v then return 0 end
+                 if old < v then redis.call('SET', KEYS[1], ARGV[1], 'EX', 86400) end
+                 return 1",
+            )
+            .key(format!("rev:user:{user}"))
+            .arg(version)
+            .invoke_async::<bool>(&mut conn)
+            .await
+            .map_err(|e| ServiceError::Internal(e.into()))
+        })
+        .await;
+        result.map_err(|_| ServiceError::LoginUnavailable)?
     }
 }
 
@@ -73,34 +84,17 @@ impl RevocationStore for RedisRevocationStore {
             .map_err(|e| ServiceError::Internal(anyhow::Error::new(e)))
     }
 
-    async fn token_version(&self, user_id: Uuid) -> ServiceResult<u64> {
-        let mut conn = self.connection().await?;
-        let stored: Option<u64> = conn
-            .get(Self::version_key(user_id))
-            .await
-            .map_err(|e| ServiceError::Internal(anyhow::Error::new(e)))?;
-
-        // A missing key means nothing has been revoked for this user, which is
-        // version zero — the same value stamped into their tokens.
-        Ok(stored.unwrap_or(0))
+    async fn check_version(&self, user_id: Uuid, version: i64) -> ServiceResult<()> {
+        if !self.publish(user_id, version).await? {
+            return Err(ServiceError::TokenRevoked);
+        }
+        Ok(())
     }
 
-    async fn bump_token_version(&self, user_id: Uuid, retain_for: Duration) -> ServiceResult<u64> {
-        let key = Self::version_key(user_id);
-        let ttl = retain_for.num_seconds().max(1);
-        let mut conn = self.connection().await?;
-
-        // INCR and EXPIRE travel together so the counter cannot be left without
-        // a lifetime, which would leak one key per revoked user forever.
-        let (version,): (u64,) = redis::pipe()
-            .atomic()
-            .incr(&key, 1_u64)
-            .expire(&key, ttl)
-            .ignore()
-            .query_async(&mut conn)
+    async fn sync_pending(&self, user_id: Uuid) -> ServiceResult<()> {
+        self.deliver_one(Some(user_id))
             .await
-            .map_err(|e| ServiceError::Internal(anyhow::Error::new(e)))?;
-
-        Ok(version)
+            .map(|_| ())
+            .map_err(ServiceError::Internal)
     }
 }

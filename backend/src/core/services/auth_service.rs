@@ -135,11 +135,14 @@ impl AuthService {
             .ok_or(ServiceError::TokenRevoked)?;
         if !current.is_active
             || current.role != claims.role
+            || current.token_version != claims.ver
             || current.security_epoch != claims.security_epoch
         {
             return Err(ServiceError::TokenRevoked);
         }
-        Ok(())
+        self.revocations
+            .check_version(id, current.token_version)
+            .await
     }
 
     pub async fn step_up(
@@ -289,6 +292,9 @@ impl AuthService {
             return Err(ServiceError::InvalidRefreshToken);
         }
 
+        // Check Redis before spending the credential. Keep the version
+        // observed before rotation even if a concurrent replay wins later.
+        let access_token = self.mint_access_token(&user, record.mfa_verified).await?;
         let successor = self.new_refresh_record(&user, record.family_id, record.mfa_verified);
         let (raw_refresh, successor_record) = successor;
 
@@ -310,8 +316,6 @@ impl AuthService {
             );
             return Err(ServiceError::RefreshTokenReuseDetected);
         }
-
-        let access_token = self.mint_access_token(&user, record.mfa_verified).await?;
 
         Ok(IssuedTokens {
             access_token: access_token.0,
@@ -355,7 +359,7 @@ impl AuthService {
         self.refresh_tokens
             .revoke_all_for_user(user_id, reason, Utc::now())
             .await?;
-        self.invalidate_issued_tokens(user_id).await?;
+        self.propagate_revocation(user_id).await;
 
         info!(%user_id, reason = reason.as_str(), "all sessions revoked");
         Ok(())
@@ -390,24 +394,23 @@ impl AuthService {
             .update_password_hash(user_id, &password_hash, user.security_epoch)
             .await?;
 
-        // Changing a password is the one action a user takes when they believe
-        // someone else has their credentials, so it has to invalidate whatever
-        // that someone else is already holding. Every refresh chain closes and
-        // every live access token stops being accepted.
-        self.logout_all(user_id, RevocationReason::PasswordChanged)
-            .await
+        self.propagate_revocation(user_id).await;
+        Ok(())
     }
 
-    /// Retire every access token the user currently holds.
-    ///
-    /// Tokens issued after this call carry the new version and are unaffected,
-    /// so a sign-in that happens immediately afterwards works — which a
-    /// timestamp-based marker could not guarantee.
-    pub(crate) async fn invalidate_issued_tokens(&self, user_id: Uuid) -> ServiceResult<()> {
-        self.revocations
-            .bump_token_version(user_id, self.refresh_ttl)
-            .await
-            .map(|_| ())
+    /// The durable transaction already retired the credentials. A slow
+    /// cache must not turn success into an invitation to revoke twice.
+    pub(crate) async fn propagate_revocation(&self, user_id: Uuid) {
+        if !matches!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(900),
+                self.revocations.sync_pending(user_id)
+            )
+            .await,
+            Ok(Ok(()))
+        ) {
+            warn!("Revocation committed with cache delivery pending");
+        }
     }
 
     async fn burn_family(
@@ -418,10 +421,8 @@ impl AuthService {
         self.refresh_tokens
             .revoke_family(record.family_id, reason, Utc::now())
             .await?;
-        // Closing the chain stops future refreshes, but the access token that
-        // was handed out alongside the stolen refresh token is still valid on
-        // its own. Bumping the version retires it too.
-        self.invalidate_issued_tokens(record.user_id).await
+        self.propagate_revocation(record.user_id).await;
+        Ok(())
     }
 
     async fn issue_pair(
@@ -433,7 +434,9 @@ impl AuthService {
         let (access_token, expires_in) = self.mint_access_token(user, mfa_verified).await?;
 
         let (raw_refresh, record) = self.new_refresh_record(user, family_id, mfa_verified);
-        self.refresh_tokens.insert(&record).await?;
+        self.refresh_tokens
+            .insert(&record, user.token_version)
+            .await?;
 
         Ok(IssuedTokens {
             access_token,
@@ -449,7 +452,8 @@ impl AuthService {
         user: &User,
         mfa_verified: bool,
     ) -> ServiceResult<(String, i64)> {
-        let version = self.revocations.token_version(user.id).await?;
+        let version = user.token_version;
+        self.revocations.check_version(user.id, version).await?;
         let (token, claims) = self
             .tokens
             .issue_at_epoch(

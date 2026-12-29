@@ -73,7 +73,10 @@ async fn verify(
         .auth
         .step_up(caller.user_id, &proof.password, proof.totp.as_deref(), ip)
         .await?;
-    if actor.role != caller.role || actor.security_epoch != caller.claims.security_epoch {
+    if actor.role != caller.role
+        || actor.security_epoch != caller.claims.security_epoch
+        || actor.token_version != caller.claims.ver
+    {
         return Err(ServiceError::TokenRevoked.into());
     }
     Ok(actor)

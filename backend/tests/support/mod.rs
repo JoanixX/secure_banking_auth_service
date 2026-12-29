@@ -82,6 +82,7 @@ impl LoginProtection for FixtureLogin {
 pub struct InMemoryUserRepository {
     users: Mutex<HashMap<Uuid, User>>,
     pending: Mutex<HashMap<String, Invitation>>,
+    records: Mutex<HashMap<Uuid, RefreshTokenRecord>>,
 }
 
 #[async_trait]
@@ -189,6 +190,7 @@ impl UserRepository for InMemoryUserRepository {
             return Err(ServiceError::UserNotFound(id));
         }
         user.role = role;
+        self.retire(user, RevocationReason::RoleChanged, Utc::now());
         user.updated_at = Utc::now();
         Ok(user.clone())
     }
@@ -205,6 +207,9 @@ impl UserRepository for InMemoryUserRepository {
             return Err(ServiceError::UserNotFound(id));
         }
         user.is_active = is_active;
+        if !is_active {
+            self.retire(user, RevocationReason::AccountDeactivated, Utc::now());
+        }
         user.updated_at = Utc::now();
         Ok(user.clone())
     }
@@ -221,19 +226,40 @@ impl UserRepository for InMemoryUserRepository {
             return Err(ServiceError::TokenRevoked);
         }
         user.password_hash = password_hash.to_owned();
+        self.retire(user, RevocationReason::PasswordChanged, Utc::now());
         user.updated_at = Utc::now();
         Ok(())
     }
 }
 
-#[derive(Default)]
-pub struct InMemoryRefreshTokenRepository {
-    records: Mutex<HashMap<Uuid, RefreshTokenRecord>>,
+// Share account and family state, locking the account first as in Postgres.
+impl InMemoryUserRepository {
+    fn retire(&self, user: &mut User, reason: RevocationReason, at: DateTime<Utc>) -> u64 {
+        let mut records = self.records.lock().unwrap();
+        let mut changed = 0;
+        for record in records.values_mut() {
+            if record.user_id == user.id && record.revoked_at.is_none() {
+                record.revoked_at = Some(at);
+                record.revoked_reason = Some(reason.as_str().to_owned());
+                changed += 1;
+            }
+        }
+        user.token_version += 1;
+        changed
+    }
 }
 
 #[async_trait]
-impl RefreshTokenRepository for InMemoryRefreshTokenRepository {
-    async fn insert(&self, record: &RefreshTokenRecord) -> ServiceResult<()> {
+impl RefreshTokenRepository for InMemoryUserRepository {
+    async fn insert(
+        &self,
+        record: &RefreshTokenRecord,
+        expected_version: i64,
+    ) -> ServiceResult<()> {
+        let users = self.users.lock().unwrap();
+        if users.get(&record.user_id).map(|u| u.token_version) != Some(expected_version) {
+            return Err(ServiceError::TokenRevoked);
+        }
         self.records
             .lock()
             .unwrap()
@@ -276,10 +302,14 @@ impl RefreshTokenRepository for InMemoryRefreshTokenRepository {
         reason: RevocationReason,
         at: DateTime<Utc>,
     ) -> ServiceResult<u64> {
+        let mut users = self.users.lock().unwrap();
         let mut records = self.records.lock().unwrap();
         let mut changed = 0;
         for record in records.values_mut() {
             if record.family_id == family_id && record.revoked_at.is_none() {
+                if changed == 0 && reason == RevocationReason::ReuseDetected {
+                    users.get_mut(&record.user_id).unwrap().token_version += 1;
+                }
                 record.revoked_at = Some(at);
                 record.revoked_reason = Some(reason.as_str().to_owned());
                 changed += 1;
@@ -294,16 +324,11 @@ impl RefreshTokenRepository for InMemoryRefreshTokenRepository {
         reason: RevocationReason,
         at: DateTime<Utc>,
     ) -> ServiceResult<u64> {
-        let mut records = self.records.lock().unwrap();
-        let mut changed = 0;
-        for record in records.values_mut() {
-            if record.user_id == user_id && record.revoked_at.is_none() {
-                record.revoked_at = Some(at);
-                record.revoked_reason = Some(reason.as_str().to_owned());
-                changed += 1;
-            }
-        }
-        Ok(changed)
+        let mut users = self.users.lock().unwrap();
+        let user = users
+            .get_mut(&user_id)
+            .ok_or(ServiceError::UserNotFound(user_id))?;
+        Ok(self.retire(user, reason, at))
     }
 
     async fn list_for_user(&self, user_id: Uuid) -> ServiceResult<Vec<RefreshTokenRecord>> {
@@ -318,7 +343,7 @@ impl RefreshTokenRepository for InMemoryRefreshTokenRepository {
     }
 }
 
-impl InMemoryRefreshTokenRepository {
+impl InMemoryUserRepository {
     /// Move every stored token's expiry into the past, so the expiry branch can
     /// be exercised without waiting out a seven-day lifetime.
     pub fn expire_all(&self) {
@@ -332,7 +357,7 @@ impl InMemoryRefreshTokenRepository {
 #[derive(Default)]
 pub struct InMemoryRevocationStore {
     jtis: Mutex<HashMap<String, DateTime<Utc>>>,
-    versions: Mutex<HashMap<Uuid, u64>>,
+    versions: Mutex<HashMap<Uuid, i64>>,
 }
 
 #[async_trait]
@@ -351,21 +376,18 @@ impl RevocationStore for InMemoryRevocationStore {
             .is_some_and(|expires_at| *expires_at > Utc::now()))
     }
 
-    async fn token_version(&self, user_id: Uuid) -> ServiceResult<u64> {
-        Ok(self
-            .versions
-            .lock()
-            .unwrap()
-            .get(&user_id)
-            .copied()
-            .unwrap_or(0))
+    async fn check_version(&self, user_id: Uuid, version: i64) -> ServiceResult<()> {
+        let mut versions = self.versions.lock().unwrap();
+        let latest = versions.entry(user_id).or_default();
+        if *latest > version {
+            return Err(ServiceError::TokenRevoked);
+        }
+        *latest = version;
+        Ok(())
     }
 
-    async fn bump_token_version(&self, user_id: Uuid, _retain_for: Duration) -> ServiceResult<u64> {
-        let mut versions = self.versions.lock().unwrap();
-        let version = versions.entry(user_id).or_insert(0);
-        *version += 1;
-        Ok(*version)
+    async fn sync_pending(&self, _user_id: Uuid) -> ServiceResult<()> {
+        Ok(())
     }
 }
 
@@ -475,7 +497,7 @@ pub struct TestApp {
     pub router: Router,
     pub state: AppState,
     pub users: Arc<InMemoryUserRepository>,
-    pub refresh_tokens: Arc<InMemoryRefreshTokenRepository>,
+    pub refresh_tokens: Arc<InMemoryUserRepository>,
 }
 
 impl TestApp {
@@ -490,7 +512,7 @@ impl TestApp {
         let config = test_config(access_ttl_minutes);
 
         let users = Arc::new(InMemoryUserRepository::default());
-        let refresh_tokens = Arc::new(InMemoryRefreshTokenRepository::default());
+        let refresh_tokens = users.clone();
         let revocations = Arc::new(InMemoryRevocationStore::default());
         let permissions = Arc::new(SeededPermissionResolver::default());
 

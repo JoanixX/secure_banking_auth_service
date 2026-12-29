@@ -47,13 +47,14 @@ impl Passkeys {
         // other. A cached grant alone cannot authorize this write.
         let accounts = sqlx::query(
             "SELECT id FROM users WHERE
-              (id=$1 AND role=$2 AND security_epoch=$3 AND is_active AND NOT incident_blocked)
+              (id=$1 AND role=$2 AND security_epoch=$3 AND token_version=$5 AND is_active AND NOT incident_blocked)
               OR (id=$4 AND role <> 'super_admin') ORDER BY id FOR UPDATE",
         )
         .bind(actor.user)
         .bind(actor.role.as_str())
         .bind(actor.epoch)
         .bind(target)
+        .bind(actor.version)
         .fetch_all(&mut *tx)
         .await
         .map_err(anyhow::Error::from)?;

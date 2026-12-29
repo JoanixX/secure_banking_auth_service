@@ -490,12 +490,13 @@ async fn handle_version_expiry_without_restoring_revoked_families() {
         .get_multiplexed_async_connection()
         .await
         .unwrap();
-    let key = format!("ver:user:{}", user.id);
+    let key = format!("rev:user:{}", user.id);
     let expired: bool = redis.expire(&key, 0).await.unwrap();
     assert!(expired);
     send(&lab.api, get("/bff/session", &old), "", 401).await;
     session(&lab.api, &new).await;
-    let _: () = redis.set_ex(&key, 1, 60).await.unwrap();
+    assert_eq!(redis.get::<_, i64>(&key).await.unwrap(), 1);
+    let _: () = redis.set_ex(&key, 2, 60).await.unwrap();
     send(&lab.replica, get("/bff/session", &new), "", 401).await;
 }
 

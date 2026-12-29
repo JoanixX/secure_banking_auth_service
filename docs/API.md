@@ -61,6 +61,16 @@ current access token, or include `refresh_token` to close the rotation chain it
 belongs to as well. `POST /api/v1/auth/logout-all` takes no body and ends every
 session the caller holds, on every device.
 
+A successful global withdrawal means PostgreSQL committed the new account
+revision and session changes. A delayed Redis update can retry automatically.
+If a response is lost, inspect the audit and session history before repeating
+the command. A second withdrawal can close sessions opened in the meantime.
+Ordinary logout still relies on Redis for the individual bearer deny entry.
+
+Migration 0017 replaces the private JWT claim `ver` with `rev`. Treat tokens
+as opaque. Discard old access tokens and rotate an unspent standalone refresh
+token or sign in again. See the [upgrade sequence](architecture.md#durable-revocation).
+
 Any endpoint may also answer `400` `bad_request` if the body is not JSON of the
 expected shape, or `500` `internal_error`.
 
@@ -227,8 +237,8 @@ role-to-permission mapping:
 `status` is derived: `revoked`, then `rotated` (the token was exchanged),
 then `expired`, otherwise `active`. `revoked_reason` is one of `logout`,
 `logout_all`, `reuse_detected`, `password_changed`, `role_changed`,
-`account_deactivated`, `incident` or `admin_revoked`. The token digest is never returned:
-an operator is shown that a session exists, never how to present it.
+`account_deactivated`, `incident`, `passkey_revoked`, `revision_upgrade` or
+`admin_revoked`. The API omits token digests.
 
 ### Delegation audit
 

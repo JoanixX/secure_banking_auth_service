@@ -729,5 +729,11 @@ async fn reject_expired_codes_redis_outages_and_global_logout() {
         .0,
         204
     );
+    // Preserve the OAuth live marker but lose the account mirror.
+    redis::cmd("DEL")
+        .arg(format!("rev:user:{}", lab.subject.id))
+        .query_async::<()>(&mut conn)
+        .await
+        .unwrap();
     assert_eq!(lab.info(token).await.0, 401);
 }

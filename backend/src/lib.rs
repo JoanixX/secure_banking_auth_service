@@ -56,7 +56,7 @@ pub fn build_state(config: Config, pool: sqlx::PgPool, redis: redis::Client) -> 
     ))));
     let users = Arc::new(PgUserRepository::new(pool.clone()));
     let refresh_tokens = Arc::new(PgRefreshTokenRepository::new(pool.clone()));
-    let revocations = Arc::new(RedisRevocationStore::new(redis.clone()));
+    let revocations = Arc::new(RedisRevocationStore::new(redis.clone(), pool.clone()));
     let protection = Arc::new(LoginGuard::new(
         redis.clone(),
         &config.jwt_secret,

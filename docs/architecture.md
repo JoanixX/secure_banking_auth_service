@@ -37,51 +37,95 @@ are exchanged against PostgreSQL instead of being sent to resource endpoints.
 The two credentials therefore have separate lifetimes, exposure and
 revocation mechanisms.
 
-## Where session state lives
+## Durable revocation
 
-Postgres is the authority. Refresh-token families need transactions, a unique
-index, and queries by family and by user; that is a relational workload and it
-is stored relationally.
+Suppose a user changes a password and the server stops before Redis sees
+the withdrawal. The next protected request still reads `users.token_version`
+from the PostgreSQL primary. The signed `rev` must match exactly. This also
+works when two tokens are issued in the same second, when `iat` cannot
+order them. A stale or future revision fails even if Redis is empty.
 
-Redis holds only what is read on every authenticated request: the deny list of
-withdrawn token ids, the per-user token version, and the role-to-permission
-cache. All three are keyed lookups with a natural expiry, which is what Redis
-is good at. The TTLs also do the garbage collection: a deny entry lives exactly
-as long as the token it denies, so the store's size is bounded by traffic in the
-access-token window and nothing has to sweep it. The equivalent table in
-Postgres would need a scheduled cleanup job to avoid growing without limit.
+### Write and read paths
 
-Redis-backed revocation is part of the security state in the baseline. A
-connection or query failure blocks authenticated requests and returns a
-`500`. A reachable Redis instance with missing keys can return no deny entry
-and version zero. PostgreSQL refresh-family records survive that loss, but
-the baseline does not rebuild access-token revocation state from them. Durable
-versions and explicit handling of unknown state are required for the proposed
-containment target.
+1. Global logout, administrator withdrawal, password changes, role changes
+   and deactivation lock the user before retiring refresh families. The
+   same transaction advances the revision, records `revision.<reason>` with
+   the subject and new version in `security_audit`, and inserts one
+   `revocation_outbox` row keyed by subject and version. The revision moves
+   even when the account has no refresh rows. A failed insert rolls back
+   the transaction. Passkey withdrawal includes its unique operator receipt.
+2. First-party refresh reuse closes the affected chain and advances the
+   revision only when it changes a row. The revision also retires browser
+   pairs and delegated grants at the next online check. Other standalone
+   first-party refresh credentials can still rotate. Rotation prepares a
+   token with the observed revision before consuming the credential, so a
+   racing replay cannot give the winner a newer revision.
+3. The bearer middleware uses the existing account lookup for role,
+   status, incident epoch and revision. Browser creation and renewal check
+   the revision under a shared account lock. OAuth checks it at approval,
+   exchange and online use, and under lock when starting or renewing a
+   delegated family. The independent `security_epoch` controls incident
+   suspension and recovery. An ordinary logout does not retire passkeys.
+4. Redis mirrors positive revisions at `rev:user:<uuid>` for 24 hours.
+   A Lua comparison accepts only forward updates. Equality leaves the
+   expiry unchanged. SQL bounds revisions at 2^53 − 1 for exact comparison.
+   A current login or online check repairs a missing or lower mirror. A
+   higher mirror denies the request. A Redis error blocks protected use.
+   The service still needs a live OAuth session marker and checks the
+   individual first-party bearer deny list.
 
-## A counter, not a timestamp
+### Delivery and operations
 
-Retiring every token a user holds needs a single write that an unbounded number
-of already-issued tokens will fail against. The obvious design is a "reject
-anything issued before now" marker compared against the `iat` claim.
+The caller tries delivery for up to 900 ms after commit. Each Tokio worker
+polls every 250 ms when idle and drains available work immediately. Both
+paths use `FOR UPDATE SKIP LOCKED` and a three-second lease. They release
+the database lock before contacting Redis. A publication has a 500 ms
+timeout. The attempt number prevents an expired worker from acknowledging
+or delaying a newer lease. A Redis failure schedules another attempt after
+1, 2, 4, 8, 16 or 32 seconds plus up to one second of jitter. Retries continue
+at the cap. Crashes leave the row eligible after lease expiry.
 
-That was the first implementation, and the test suite rejected it. `iat` has
-one-second resolution, so a token minted in the same wall-clock second as the
-revocation lands on an ambiguous side of the boundary: a sign-in immediately
-after a password change would sometimes produce a token the service refused.
-Rounding the marker up made it fail closed instead of open, which is the right
-direction but still wrong, and still intermittent.
+Delivery is at least once. A crash after the Redis write may repeat that
+write. An older event cannot decrement a newer cached value. Success deletes
+only the claimed work item. The append-only audit remains. No credential
+material goes into the queue. Incident notifications use a separate queue.
 
-The counter has no such boundary. Each user has a version; access tokens carry
-the version they were minted under; revoking increments it. A token is either
-from before the increment or after it, and nothing depends on how the two
-events fall relative to a clock tick.
+Watch `pending` and `oldest_ms` every 30 seconds, `attempts` on retries and
+`propagation_ms` from enqueue to acknowledgement. Investigate growing depth
+or age by checking worker health and Redis connectivity. Leave pending work
+intact. If Redis is ahead of PostgreSQL after a restore, isolate traffic and
+reconcile the authoritative history before reopening access.
+
+Queue lag measures cache convergence. The containment target is denial at
+every sensitive resource within ten seconds of an accepted decision. Local
+tests cover failed delivery, duplicate workers, replay, rollback and eviction.
+They do not establish an end-to-end latency bound. Already authorized work
+can finish. External services that verify only signatures miss revocation.
+Losing a Redis-only `revoked:jti:<id>` entry can restore an individually
+signed-out access token until expiration. Permission cache freshness is a
+separate concern.
+
+### Upgrade through migration 0017
+
+Drain every old writer and verifier before applying the migration. Back up
+the database and plan for the lock and audit volume of retiring old browser
+and renewable OAuth sessions. Mixed versions are unsafe. A legacy Redis
+counter cannot establish the initial trusted value. Existing users start at
+one and newly created users at zero. First-party JWTs require `rev`. Legacy
+delegated grants lack that field and decode at zero, which cannot match an
+upgraded account. Legacy `ver:user:` keys expire independently.
+
+Restart all instances together. Browser users sign in again and OAuth clients
+repeat authorization. A valid standalone first-party refresh token can
+rotate. Confirm a pre-upgrade bearer fails and a new one succeeds. Keep
+the migration and audit history after cutover. Reverting the source cannot
+restore retired credentials. For recovery, drain traffic and roll forward
+with a compatible verifier. Restoring an older snapshot can revive credentials.
 
 ## Roles in the token, permissions outside it
 
-The role travels in the access token, so an authorization decision needs no
-database round trip to learn who the caller is. What that role may do is
-resolved per request from the `role_permissions` table, through the Redis cache.
+The service compares the role in the token with the current account and
+resolves its permissions from `role_permissions` through the Redis cache.
 
 The split follows from how often each changes. A user's role changes rarely, and
 when it does the service can afford to end their sessions — which it does,

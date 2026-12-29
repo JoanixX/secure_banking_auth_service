@@ -55,12 +55,13 @@ async fn lock_team(conn: &mut PgConnection, team: Uuid) -> ServiceResult<()> {
 
 async fn verify_actor(conn: &mut PgConnection, actor: &User) -> ServiceResult<()> {
     sqlx::query(
-        "SELECT 1 FROM users WHERE id=$1 AND role=$2 AND security_epoch=$3
+        "SELECT 1 FROM users WHERE id=$1 AND role=$2 AND security_epoch=$3 AND token_version=$4
         AND is_active AND NOT incident_blocked FOR SHARE",
     )
     .bind(actor.id)
     .bind(actor.role.as_str())
     .bind(actor.security_epoch)
+    .bind(actor.token_version)
     .fetch_optional(conn)
     .await
     .map_err(db)?

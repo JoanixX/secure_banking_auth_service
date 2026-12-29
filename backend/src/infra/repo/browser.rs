@@ -108,23 +108,14 @@ impl BrowserStore {
         Ok(serde_json::from_slice(clear)?)
     }
 
-    pub async fn start(
-        &self,
-        tokens: &TokenService,
-        user: &User,
-        version: u64,
-        device: &str,
-    ) -> Result<String> {
-        Ok(self
-            .start_login(tokens, user, version, device, None)
-            .await?)
+    pub async fn start(&self, tokens: &TokenService, user: &User, device: &str) -> Result<String> {
+        Ok(self.start_login(tokens, user, device, None).await?)
     }
 
     pub(crate) async fn start_login(
         &self,
         tokens: &TokenService,
         user: &User,
-        version: u64,
         device: &str,
         assertion: Option<VerifiedAssertion>,
     ) -> ServiceResult<String> {
@@ -134,12 +125,13 @@ impl BrowserStore {
         let mut tx = self.pool.begin().await.map_err(anyhow::Error::from)?;
         sqlx::query(
             "SELECT id FROM users WHERE id=$1 AND security_epoch=$2 AND role=$3
-                     AND is_active AND NOT incident_blocked AND password_hash=$4 FOR SHARE",
+                     AND is_active AND NOT incident_blocked AND password_hash=$4 AND token_version=$5 FOR SHARE",
         )
         .bind(user.id)
         .bind(user.security_epoch)
         .bind(user.role.as_str())
         .bind(&user.password_hash)
+        .bind(user.token_version)
         .fetch_optional(&mut *tx)
         .await
         .map_err(anyhow::Error::from)?
@@ -159,7 +151,7 @@ impl BrowserStore {
             user: user.id,
             role: user.role,
             epoch: user.security_epoch,
-            version,
+            version: user.token_version,
         };
         let pair = identity.mint(tokens)?;
         insert_refresh(&mut tx, family, Uuid::new_v4(), &pair, expires).await?;
@@ -208,26 +200,29 @@ impl BrowserStore {
         let mut pair = self.open(handle, &mut session.sealed_pair)?;
         let user = session.user_id;
         let c = &pair.claims;
-        let version = revocations.token_version(user).await?;
         if c.user_id()? != user
             || (c.role.requires_mfa() && !c.mfa_verified)
-            || version > c.ver
             || revocations.is_jti_revoked(&c.jti).await?
         {
             return Ok(None);
         }
         if sqlx::query(
-            "SELECT id FROM users WHERE id=$1 AND security_epoch=$2 AND role=$3
+            "SELECT id FROM users WHERE id=$1 AND security_epoch=$2 AND role=$3 AND token_version=$4
                 AND is_active AND NOT incident_blocked FOR SHARE",
         )
         .bind(user)
         .bind(c.security_epoch)
         .bind(c.role.as_str())
+        .bind(c.ver)
         .fetch_optional(&mut *tx)
         .await?
         .is_none()
         {
             return Ok(None);
+        }
+        match revocations.check_version(user, c.ver).await {
+            Err(ServiceError::TokenRevoked) => return Ok(None),
+            other => other?,
         }
         let Some(current) = sqlx::query_scalar::<_, Uuid>(
             "SELECT id FROM refresh_tokens WHERE user_id=$1 AND family_id=$2 AND token_hash=$3
@@ -244,14 +239,12 @@ impl BrowserStore {
         else {
             return Ok(None);
         };
-        // Version counters expire. Reissue with the current value after a
-        // reset so the next increment still invalidates this session.
-        if session.renew_at <= Utc::now() || version < c.ver {
+        if session.renew_at <= Utc::now() {
             let id = Uuid::new_v4();
             let identity = Identity {
                 user,
                 role: c.role,
-                version,
+                version: c.ver,
                 epoch: c.security_epoch,
             };
             pair = identity.mint(tokens)?;
@@ -339,7 +332,7 @@ struct Identity {
     user: Uuid,
     role: UserRole,
     epoch: i64,
-    version: u64,
+    version: i64,
 }
 
 impl Identity {

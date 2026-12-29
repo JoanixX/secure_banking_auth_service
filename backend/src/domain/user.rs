@@ -19,6 +19,8 @@ pub struct User {
     pub is_active: bool,
     #[serde(default, skip_serializing)]
     pub security_epoch: i64,
+    #[serde(default, skip_serializing)]
+    pub token_version: i64,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
 }
@@ -33,6 +35,7 @@ impl User {
             role,
             is_active: true,
             security_epoch: 0,
+            token_version: 0,
             created_at: now,
             updated_at: now,
         }

@@ -33,6 +33,7 @@ pub struct Owner {
     pub user: Uuid,
     pub session: Uuid,
     pub epoch: i64,
+    pub version: i64,
     pub role: UserRole,
 }
 

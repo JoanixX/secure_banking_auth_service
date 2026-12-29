@@ -88,16 +88,13 @@ async fn finish(
         .auth
         .authorize_passkey(&assertion, input.totp.as_deref(), address(peer))
         .await?;
-    let version = state.revocations.token_version(user.id).await?;
+    state
+        .revocations
+        .check_version(user.id, user.token_version)
+        .await?;
     let raw = state
         .browser
-        .start_login(
-            &state.tokens,
-            &user,
-            version,
-            &device(&headers),
-            Some(assertion),
-        )
+        .start_login(&state.tokens, &user, &device(&headers), Some(assertion))
         .await?;
     let mut response = cookie(&raw, MAX_AGE);
     response

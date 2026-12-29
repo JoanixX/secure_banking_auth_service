@@ -16,6 +16,8 @@ use crate::domain::permission::Permission;
 use crate::domain::session::{RefreshTokenRecord, RevocationReason};
 use crate::domain::user::{User, UserRole};
 
+/// Role changes, deactivation and password updates must retire all sessions
+/// and advance the account revision in the same transaction.
 #[async_trait]
 pub trait UserRepository: Send + Sync {
     async fn create(&self, user: &User) -> ServiceResult<User>;
@@ -50,7 +52,8 @@ pub trait UserRepository: Send + Sync {
 
 #[async_trait]
 pub trait RefreshTokenRepository: Send + Sync {
-    async fn insert(&self, record: &RefreshTokenRecord) -> ServiceResult<()>;
+    async fn insert(&self, record: &RefreshTokenRecord, expected_version: i64)
+        -> ServiceResult<()>;
     async fn find_by_hash(&self, token_hash: &str) -> ServiceResult<Option<RefreshTokenRecord>>;
 
     /// Consume `id` and store `successor` in one transaction. Returns `false`
@@ -59,7 +62,8 @@ pub trait RefreshTokenRepository: Send + Sync {
     /// reuse.
     async fn rotate(&self, id: Uuid, successor: &RefreshTokenRecord) -> ServiceResult<bool>;
 
-    /// Revoke every live token in one rotation chain. Returns how many rows changed.
+    /// Reuse advances the account revision once per newly burned family.
+    /// A normal logout affects only the presented chain.
     async fn revoke_family(
         &self,
         family_id: Uuid,
@@ -67,7 +71,7 @@ pub trait RefreshTokenRepository: Send + Sync {
         at: DateTime<Utc>,
     ) -> ServiceResult<u64>;
 
-    /// Revoke every live token belonging to a user, across all families.
+    /// Retire every family and advance the revision even with no live rows.
     async fn revoke_all_for_user(
         &self,
         user_id: Uuid,
@@ -78,8 +82,7 @@ pub trait RefreshTokenRepository: Send + Sync {
     async fn list_for_user(&self, user_id: Uuid) -> ServiceResult<Vec<RefreshTokenRecord>>;
 }
 
-/// Hot-path revocation state. Every authenticated request consults this, so the
-/// implementation is expected to answer from memory rather than from a table.
+/// Revocation checks and post-commit propagation.
 #[async_trait]
 pub trait RevocationStore: Send + Sync {
     /// Deny a single access token until `expires_at`, after which the token is
@@ -88,28 +91,12 @@ pub trait RevocationStore: Send + Sync {
 
     async fn is_jti_revoked(&self, jti: &str) -> ServiceResult<bool>;
 
-    /// The user's current token version. Absent state reads as zero, which is
-    /// the version stamped into tokens before anything has been revoked.
-    async fn token_version(&self, user_id: Uuid) -> ServiceResult<u64>;
+    /// Compare the authoritative revision with the cache, repairing lost
+    /// entries. A higher cached revision or an unavailable cache denies use.
+    async fn check_version(&self, user_id: Uuid, version: i64) -> ServiceResult<()>;
 
-    /// Increment the user's token version, invalidating every access token that
-    /// carries a lower one, and return the new value.
-    ///
-    /// A counter rather than a timestamp is deliberate. A "reject anything
-    /// issued before now" marker has to compare against `iat`, which has
-    /// one-second resolution, so a token minted in the same second as the
-    /// revocation lands on the wrong side of the boundary depending on timing.
-    /// A counter has no such ambiguity: a token is either from before the
-    /// increment or after it.
-    ///
-    /// `retain_for` bounds how long the counter is kept. It is safe to forget
-    /// afterwards because every token stamped with an older version has expired
-    /// by then.
-    async fn bump_token_version(
-        &self,
-        user_id: Uuid,
-        retain_for: chrono::Duration,
-    ) -> ServiceResult<u64>;
+    /// Try delivery after commit. Durable pending work survives failure.
+    async fn sync_pending(&self, user_id: Uuid) -> ServiceResult<()>;
 }
 
 /// Resolves a role to its permission set. Backed by the `role_permissions`

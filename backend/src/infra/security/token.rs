@@ -26,9 +26,7 @@ pub struct Claims {
     pub iss: String,
     /// Audience, checked on every verification.
     pub aud: String,
-    /// The role at issuance time. Authorization can be decided without a
-    /// database round trip; the cost is staleness, which the revocation store
-    /// cancels by rejecting tokens issued before a role change.
+    /// The role at issuance must still match the live account.
     pub role: UserRole,
     pub exp: i64,
     pub iat: i64,
@@ -38,7 +36,8 @@ pub struct Claims {
     /// The user's token version at issuance. Incrementing the stored version
     /// invalidates every token that carries a lower one, which is how an
     /// unbounded number of live tokens is retired with a single write.
-    pub ver: u64,
+    #[serde(rename = "rev")]
+    pub ver: i64,
     #[serde(default)]
     pub security_epoch: i64,
     /// Legacy access tokens predate second-factor verification.
@@ -104,14 +103,14 @@ impl TokenService {
 
     /// Mint a signed access token for a user in a role.
     ///
-    /// `token_version` is read from the revocation store by the caller and
+    /// `token_version` is read from the account by the caller and
     /// stamped into the claims, so that a later increment can retire this token
     /// without needing to know it exists.
     pub fn issue_access_token(
         &self,
         user_id: Uuid,
         role: UserRole,
-        token_version: u64,
+        token_version: i64,
         mfa_verified: bool,
     ) -> Result<(String, Claims)> {
         self.issue_at_epoch(user_id, role, token_version, mfa_verified, 0)
@@ -121,7 +120,7 @@ impl TokenService {
         &self,
         user_id: Uuid,
         role: UserRole,
-        token_version: u64,
+        token_version: i64,
         mfa_verified: bool,
         security_epoch: i64,
     ) -> Result<(String, Claims)> {
@@ -210,6 +209,24 @@ mod tests {
             "banking-api".into(),
             15,
         )
+    }
+
+    #[test]
+    fn reject_a_legacy_counter_even_when_its_value_matches() {
+        let service = service();
+        let (_, claims) = service
+            .issue_access_token(Uuid::new_v4(), UserRole::User, 1, false)
+            .unwrap();
+        let mut legacy = serde_json::to_value(claims).unwrap();
+        let revision = legacy.as_object_mut().unwrap().remove("rev").unwrap();
+        legacy["ver"] = revision;
+        let token = encode(
+            &Header::new(Algorithm::HS256),
+            &legacy,
+            &service.encoding_key,
+        )
+        .unwrap();
+        assert!(service.verify_access_token(&token).is_err());
     }
 
     #[test]

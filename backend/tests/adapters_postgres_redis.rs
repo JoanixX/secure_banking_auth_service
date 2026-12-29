@@ -285,23 +285,23 @@ async fn a_denied_token_id_is_remembered_and_an_expired_one_is_not_written() {
             .unwrap(),
     );
 
-    let jti = Uuid::new_v4().to_string();
-    assert!(!store.is_jti_revoked(&jti).await.unwrap());
+    let jti = Uuid::new_v4();
+    assert!(!store.has_cached_denial(jti).await.unwrap());
 
     store
-        .revoke_jti(&jti, Utc::now() + Duration::minutes(15))
+        .cache_denial(jti, Utc::now() + Duration::minutes(15))
         .await
         .unwrap();
-    assert!(store.is_jti_revoked(&jti).await.unwrap());
+    assert!(store.has_cached_denial(jti).await.unwrap());
 
     // A token that has already expired is refused by verification anyway, so
     // writing a deny entry for it would only add a key that means nothing.
-    let stale = Uuid::new_v4().to_string();
+    let stale = Uuid::new_v4();
     store
-        .revoke_jti(&stale, Utc::now() - Duration::minutes(1))
+        .cache_denial(stale, Utc::now() - Duration::minutes(1))
         .await
         .unwrap();
-    assert!(!store.is_jti_revoked(&stale).await.unwrap());
+    assert!(!store.has_cached_denial(stale).await.unwrap());
 }
 
 #[tokio::test]

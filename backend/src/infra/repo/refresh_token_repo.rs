@@ -47,18 +47,23 @@ fn to_internal(error: sqlx::Error) -> ServiceError {
 async fn check_epoch(
     tx: &mut sqlx::PgConnection,
     record: &RefreshTokenRecord,
+    expected_version: Option<i64>,
 ) -> ServiceResult<()> {
-    sqlx::query("SELECT 1 FROM users WHERE id=$1 AND security_epoch=$2 AND is_active AND NOT incident_blocked FOR SHARE")
-        .bind(record.user_id).bind(record.security_epoch).fetch_optional(tx).await
+    sqlx::query("SELECT 1 FROM users WHERE id=$1 AND security_epoch=$2 AND is_active AND NOT incident_blocked AND ($3::bigint IS NULL OR token_version=$3) FOR SHARE")
+        .bind(record.user_id).bind(record.security_epoch).bind(expected_version).fetch_optional(tx).await
         .map_err(to_internal)?.ok_or(ServiceError::TokenRevoked)?;
     Ok(())
 }
 
 #[async_trait]
 impl RefreshTokenRepository for PgRefreshTokenRepository {
-    async fn insert(&self, record: &RefreshTokenRecord) -> ServiceResult<()> {
+    async fn insert(
+        &self,
+        record: &RefreshTokenRecord,
+        expected_version: i64,
+    ) -> ServiceResult<()> {
         let mut tx = self.pool.begin().await.map_err(to_internal)?;
-        check_epoch(&mut tx, record).await?;
+        check_epoch(&mut tx, record, Some(expected_version)).await?;
         sqlx::query(
             "INSERT INTO refresh_tokens
                  (id, user_id, family_id, mfa_verified, security_epoch, token_hash, issued_at, expires_at)
@@ -102,7 +107,7 @@ impl RefreshTokenRepository for PgRefreshTokenRepository {
     async fn rotate(&self, id: Uuid, successor: &RefreshTokenRecord) -> ServiceResult<bool> {
         let mut tx = self.pool.begin().await.map_err(to_internal)?;
 
-        check_epoch(&mut tx, successor).await?;
+        check_epoch(&mut tx, successor, None).await?;
         let consumed = sqlx::query(
             "UPDATE refresh_tokens
                 SET used_at = $2, replaced_by = $3
@@ -150,22 +155,34 @@ impl RefreshTokenRepository for PgRefreshTokenRepository {
         reason: RevocationReason,
         at: DateTime<Utc>,
     ) -> ServiceResult<u64> {
-        // Consumed rows are revoked too, not just live ones: the reason column
-        // is the audit trail, and an operator reading it later needs to see the
-        // whole chain that was burned, not only its tip.
+        let mut tx = self.pool.begin().await.map_err(to_internal)?;
+        // Lock the account before the family so rotation cannot insert a
+        // successor outside the UPDATE snapshot while we burn the chain.
+        let owner = sqlx::query_scalar::<_, Uuid>(
+            "SELECT id FROM users WHERE id=(
+                SELECT user_id FROM refresh_tokens WHERE family_id=$1 LIMIT 1
+             ) FOR UPDATE",
+        )
+        .bind(family_id)
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(to_internal)?;
+        let Some(owner) = owner else { return Ok(0) };
         let result = sqlx::query(
-            "UPDATE refresh_tokens
-                SET revoked_at = $2, revoked_reason = $3
-              WHERE family_id = $1
-                AND revoked_at IS NULL",
+            "UPDATE refresh_tokens SET revoked_at=$2, revoked_reason=$3
+             WHERE family_id=$1 AND user_id=$4 AND revoked_at IS NULL",
         )
         .bind(family_id)
         .bind(at)
         .bind(reason.as_str())
-        .execute(&self.pool)
+        .bind(owner)
+        .execute(&mut *tx)
         .await
         .map_err(to_internal)?;
-
+        if result.rows_affected() > 0 && reason == RevocationReason::ReuseDetected {
+            advance(&mut tx, owner, reason).await?;
+        }
+        tx.commit().await.map_err(to_internal)?;
         Ok(result.rows_affected())
     }
 
@@ -176,7 +193,7 @@ impl RefreshTokenRepository for PgRefreshTokenRepository {
         at: DateTime<Utc>,
     ) -> ServiceResult<u64> {
         let mut tx = self.pool.begin().await.map_err(to_internal)?;
-        let count = revoke_all_in(&mut tx, user_id, reason, at).await?;
+        let (count, _) = revoke_all_in(&mut tx, user_id, reason, at).await?;
         tx.commit().await.map_err(to_internal)?;
         Ok(count)
     }
@@ -194,13 +211,38 @@ impl RefreshTokenRepository for PgRefreshTokenRepository {
     }
 }
 
+async fn advance(
+    conn: &mut sqlx::PgConnection,
+    user_id: Uuid,
+    reason: RevocationReason,
+) -> ServiceResult<i64> {
+    sqlx::query_scalar(
+        "WITH advanced AS (
+             UPDATE users SET token_version=token_version+1 WHERE id=$1
+             RETURNING id,token_version
+         ), queued AS (
+             INSERT INTO revocation_outbox(user_id,version)
+             SELECT id,token_version FROM advanced RETURNING user_id,version
+         )
+         INSERT INTO security_audit(subject_id,action,token_version)
+         SELECT user_id,'revision.' || $2,version FROM queued RETURNING token_version",
+    )
+    .bind(user_id)
+    .bind(reason.as_str())
+    .fetch_optional(conn)
+    .await
+    .map_err(to_internal)?
+    .ok_or(ServiceError::UserNotFound(user_id))
+}
+
 /// Allow a sensitive action to include both ledgers in its own transaction.
 pub(crate) async fn revoke_all_in(
     conn: &mut sqlx::PgConnection,
     user_id: Uuid,
     reason: RevocationReason,
     at: DateTime<Utc>,
-) -> ServiceResult<u64> {
+) -> ServiceResult<(u64, i64)> {
+    let version = advance(conn, user_id, reason).await?;
     let result = sqlx::query(
         "UPDATE refresh_tokens
                 SET revoked_at = $2, revoked_reason = $3
@@ -222,5 +264,5 @@ pub(crate) async fn revoke_all_in(
     .execute(&mut *conn)
     .await
     .map_err(to_internal)?;
-    Ok(result.rows_affected() + delegated.rows_affected())
+    Ok((result.rows_affected() + delegated.rows_affected(), version))
 }

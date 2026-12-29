@@ -107,7 +107,8 @@ pub struct Grant {
     pub sub: Uuid,
     pub role: UserRole,
     pub security_epoch: i64,
-    pub ver: u64,
+    #[serde(rename = "rev", default)]
+    pub ver: i64,
     pub auth_time: i64,
     pub scope: String,
     pub nonce: Option<String>,

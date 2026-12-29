@@ -9,7 +9,8 @@ and socket peer. See the [login contract](../API.md#administrator-login).
 
 The first-party service issues HS256 access tokens for one configured audience, rotates opaque refresh tokens
 in PostgreSQL and checks endpoint permissions against globally assigned roles.
-Redis stores access-token deny entries, token versions and cached permissions.
+PostgreSQL owns the [account revision](../architecture.md#durable-revocation).
+Redis mirrors it and stores individual bearer deny entries and cached permissions.
 The default first-party access-token lifetime is 15 minutes. The
 [delegated profile](../oidc.md) uses a client registry, S256 PKCE, five-minute
 RS256 access tokens and optional OpenID Connect sign-in. Application and team grants

@@ -25,7 +25,10 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | `src/infra/repo/user_repo.rs` | Checks live issuer authority including suspension and records redemption with account creation. |
 | `src/infra/repo/refresh_token_repo.rs` | Stores refresh families, rotates tokens and shares transaction-aware withdrawal across first-party and delegated sessions. |
 | `src/infra/repo/permission_repo.rs` | Role-grant persistence and Redis permission caching. |
-| `src/infra/cache/revocation.rs` | Redis deny entries and token versions. Keeps cache errors visible to authorization. |
+| `src/infra/cache/revocation.rs` | Stores single-token denials and atomically advances the Redis mirror on delivery or read repair. |
+| `src/infra/cache/revocation/outbox.rs` | Claims due revisions, fences acknowledgements by attempt, backs off failures and reports delivery lag. |
+| `migrations/0017_durable_revocations.sql` | Separates legacy and durable revisions, retires legacy browser and delegated sessions and creates the pending delivery queue. |
+| `tests/durable_revocations.rs` | Exercises account withdrawal during a cache failure, parallel worker recovery and eviction after acknowledgement. |
 | `src/infra/db/mod.rs` | Database pool and migration startup. |
 | `src/api/dtos/auth.rs` | Credential input validation and explicit auth responses. |
 | `src/api/dtos/admin.rs` | Administrative request validation and public response types. |
@@ -125,7 +128,7 @@ These paths describe possible extensions to enrollment, audit and revocation.
 | `src/infra/notifications/email.rs` | Deliver approved templates from outbox entries. Retrying an event must not duplicate the intended notification. |
 | `src/infra/cache/rate_limit.rs` | Extend login budgets to other routes and client identities. Test overlap, concurrency and unavailable Redis. |
 | `src/api/routes/enrollment.rs` | Expose invitation operations through authenticated admin routes and a limited redemption endpoint. |
-| `migrations/0012_identity_access.sql` | Add invitation memberships and durable revocation versions. Require a compatibility and backfill review. |
+| `migrations/NNNN_invitation_memberships.sql` | Add invitation memberships. Require a compatibility and backfill review. |
 
 Add durable schema and repository contracts before wiring callers. Backfill
 versions and bound freshness before distributing verification or activating

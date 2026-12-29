@@ -33,11 +33,12 @@ impl Passkeys {
         // session liveness again after acquiring the account lock.
         sqlx::query(
             "SELECT id FROM users WHERE id=$1 AND is_active AND NOT incident_blocked
-             AND role=$2 AND security_epoch=$3 FOR UPDATE",
+             AND role=$2 AND security_epoch=$3 AND token_version=$4 FOR UPDATE",
         )
         .bind(owner.user)
         .bind(owner.role.as_str())
         .bind(owner.epoch)
+        .bind(owner.version)
         .fetch_optional(&mut *tx)
         .await?
         .ok_or(Failure::SignedOut)?;

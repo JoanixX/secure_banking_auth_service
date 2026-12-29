@@ -106,11 +106,12 @@ impl Provider {
     pub async fn email(&self, grant: &Grant) -> Result<Option<String>> {
         Ok(sqlx::query_scalar(
             "SELECT email FROM users WHERE id=$1 AND role=$2 AND is_active
-            AND NOT incident_blocked AND security_epoch=$3",
+            AND NOT incident_blocked AND security_epoch=$3 AND token_version=$4",
         )
         .bind(grant.sub)
         .bind(grant.role.as_str())
         .bind(grant.security_epoch)
+        .bind(grant.ver)
         .fetch_optional(&self.pool)
         .await?)
     }

@@ -6,10 +6,12 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
 
+use super::refresh_token_repo::revoke_all_in;
 use crate::core::error::{ServiceError, ServiceResult};
 use crate::core::ports::UserRepository;
 use crate::domain::invitation::Invitation;
 use crate::domain::permission::Permission;
+use crate::domain::session::RevocationReason;
 use crate::domain::user::{User, UserRole};
 
 /// Postgres adapter for [`UserRepository`].
@@ -27,7 +29,7 @@ impl PgUserRepository {
     }
 }
 
-const COLUMNS: &str = "id, email, password_hash, role, (is_active AND NOT incident_blocked) AS is_active, security_epoch, created_at, updated_at";
+const COLUMNS: &str = "id, email, password_hash, role, (is_active AND NOT incident_blocked) AS is_active, security_epoch, token_version, created_at, updated_at";
 
 fn map_user(row: &PgRow) -> ServiceResult<User> {
     let role: String = row.try_get("role").map_err(to_internal)?;
@@ -39,6 +41,7 @@ fn map_user(row: &PgRow) -> ServiceResult<User> {
         role: UserRole::from_str(&role)
             .map_err(|e| ServiceError::Internal(anyhow::anyhow!("stored role is unusable: {e}")))?,
         security_epoch: row.try_get("security_epoch").map_err(to_internal)?,
+        token_version: row.try_get("token_version").map_err(to_internal)?,
         is_active: row.try_get("is_active").map_err(to_internal)?,
         created_at: row.try_get("created_at").map_err(to_internal)?,
         updated_at: row.try_get("updated_at").map_err(to_internal)?,
@@ -238,6 +241,7 @@ impl UserRepository for PgUserRepository {
         expected: UserRole,
         role: UserRole,
     ) -> ServiceResult<User> {
+        let mut tx = self.pool.begin().await.map_err(to_internal)?;
         let row = sqlx::query(&format!(
             "UPDATE users SET role = $2, updated_at = $3 WHERE id = $1 AND role = $4 AND NOT incident_blocked RETURNING {COLUMNS}"
         ))
@@ -245,12 +249,17 @@ impl UserRepository for PgUserRepository {
         .bind(role.as_str())
         .bind(Utc::now())
         .bind(expected.as_str())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(to_internal)?
         .ok_or(ServiceError::UserNotFound(id))?;
 
-        map_user(&row)
+        let mut user = map_user(&row)?;
+        user.token_version = revoke_all_in(&mut tx, id, RevocationReason::RoleChanged, Utc::now())
+            .await?
+            .1;
+        tx.commit().await.map_err(to_internal)?;
+        Ok(user)
     }
 
     async fn update_active(
@@ -259,6 +268,7 @@ impl UserRepository for PgUserRepository {
         expected: UserRole,
         is_active: bool,
     ) -> ServiceResult<User> {
+        let mut tx = self.pool.begin().await.map_err(to_internal)?;
         let row = sqlx::query(&format!(
             "UPDATE users SET is_active = $2, updated_at = $3 WHERE id = $1 AND role = $4 AND NOT incident_blocked RETURNING {COLUMNS}"
         ))
@@ -266,12 +276,24 @@ impl UserRepository for PgUserRepository {
         .bind(is_active)
         .bind(Utc::now())
         .bind(expected.as_str())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await
         .map_err(to_internal)?
         .ok_or(ServiceError::UserNotFound(id))?;
 
-        map_user(&row)
+        let mut user = map_user(&row)?;
+        if !is_active {
+            user.token_version = revoke_all_in(
+                &mut tx,
+                id,
+                RevocationReason::AccountDeactivated,
+                Utc::now(),
+            )
+            .await?
+            .1;
+        }
+        tx.commit().await.map_err(to_internal)?;
+        Ok(user)
     }
 
     async fn update_password_hash(
@@ -280,12 +302,13 @@ impl UserRepository for PgUserRepository {
         password_hash: &str,
         expected_epoch: i64,
     ) -> ServiceResult<()> {
+        let mut tx = self.pool.begin().await.map_err(to_internal)?;
         let result =
             sqlx::query("UPDATE users SET password_hash = $2, updated_at = $3 WHERE id = $1 AND NOT incident_blocked AND security_epoch=$4")
                 .bind(id)
                 .bind(password_hash)
                 .bind(Utc::now()).bind(expected_epoch)
-                .execute(&self.pool)
+                .execute(&mut *tx)
                 .await
                 .map_err(to_internal)?;
 
@@ -293,6 +316,7 @@ impl UserRepository for PgUserRepository {
             return Err(ServiceError::UserNotFound(id));
         }
 
-        Ok(())
+        revoke_all_in(&mut tx, id, RevocationReason::PasswordChanged, Utc::now()).await?;
+        tx.commit().await.map_err(to_internal)
     }
 }

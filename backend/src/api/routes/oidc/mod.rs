@@ -149,12 +149,14 @@ async fn current(
     grant: &Grant,
     denied: &'static str,
 ) -> Result<String, Failure> {
-    if !client.allows(&grant.scope)
-        || state.revocations.token_version(grant.sub).await? != grant.ver
-    {
+    if !client.allows(&grant.scope) {
         return Err(Failure(denied));
     }
     let email = state.oidc.email(grant).await?.ok_or(Failure(denied))?;
+    match state.revocations.check_version(grant.sub, grant.ver).await {
+        Err(ServiceError::TokenRevoked) => return Err(Failure(denied)),
+        other => other?,
+    }
     for name in grant.scope.split(' ') {
         let action = match name {
             "payments:read" => Action::Read,

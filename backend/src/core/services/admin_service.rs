@@ -97,9 +97,7 @@ impl AdminService {
 
         let expected = self.editable_role(actor, target_id, Some(role)).await?;
         let updated = self.users.update_role(target_id, expected, role).await?;
-        self.auth
-            .logout_all(target_id, RevocationReason::RoleChanged)
-            .await?;
+        self.auth.propagate_revocation(target_id).await;
 
         info!(actor_id = %actor.id, %target_id, new_role = role.as_str(), "role changed");
         Ok(updated)
@@ -126,9 +124,7 @@ impl AdminService {
             .await?;
 
         if !is_active {
-            self.auth
-                .logout_all(target_id, RevocationReason::AccountDeactivated)
-                .await?;
+            self.auth.propagate_revocation(target_id).await;
         }
 
         info!(actor_id = %actor.id, %target_id, is_active, "account status changed");

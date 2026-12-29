@@ -199,7 +199,7 @@ async fn rotation_consumes_a_token_exactly_once() {
 
     let family = Uuid::new_v4();
     let original = refresh_record(user.id, family, &Uuid::new_v4().to_string());
-    tokens.insert(&original).await.unwrap();
+    tokens.insert(&original, 0).await.unwrap();
 
     let first_successor = refresh_record(user.id, family, &Uuid::new_v4().to_string());
     assert!(tokens.rotate(original.id, &first_successor).await.unwrap());
@@ -239,11 +239,10 @@ async fn revoking_a_family_marks_the_whole_chain_and_records_why() {
     let spared = Uuid::new_v4();
     for family in [burned, burned, spared] {
         tokens
-            .insert(&refresh_record(
-                user.id,
-                family,
-                &Uuid::new_v4().to_string(),
-            ))
+            .insert(
+                &refresh_record(user.id, family, &Uuid::new_v4().to_string()),
+                0,
+            )
             .await
             .unwrap();
     }
@@ -279,7 +278,12 @@ async fn a_denied_token_id_is_remembered_and_an_expired_one_is_not_written() {
     let Some(redis) = redis_client().await else {
         return;
     };
-    let store = RedisRevocationStore::new(redis);
+    let store = RedisRevocationStore::new(
+        redis,
+        sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://unused")
+            .unwrap(),
+    );
 
     let jti = Uuid::new_v4().to_string();
     assert!(!store.is_jti_revoked(&jti).await.unwrap());
@@ -305,26 +309,22 @@ async fn the_token_version_starts_at_zero_and_only_moves_forward() {
     let Some(redis) = redis_client().await else {
         return;
     };
-    let store = RedisRevocationStore::new(redis);
+    let store = RedisRevocationStore::new(
+        redis,
+        sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://unused")
+            .unwrap(),
+    );
     let user_id = Uuid::new_v4();
 
-    assert_eq!(store.token_version(user_id).await.unwrap(), 0);
-
-    assert_eq!(
-        store
-            .bump_token_version(user_id, Duration::days(7))
-            .await
-            .unwrap(),
-        1
-    );
-    assert_eq!(
-        store
-            .bump_token_version(user_id, Duration::days(7))
-            .await
-            .unwrap(),
-        2
-    );
-    assert_eq!(store.token_version(user_id).await.unwrap(), 2);
+    store.check_version(user_id, 0).await.unwrap();
+    store.check_version(user_id, 2).await.unwrap();
+    store.check_version(user_id, 2).await.unwrap();
+    assert!(matches!(
+        store.check_version(user_id, 1).await,
+        Err(ServiceError::TokenRevoked)
+    ));
+    store.check_version(user_id, 2).await.unwrap();
 }
 
 #[tokio::test]
@@ -383,8 +383,8 @@ async fn the_full_stack_signs_a_user_in_against_real_services() {
         infra::security::totp::TotpStore::new(pool.clone(), &[7; 32]),
     );
     let users = Arc::new(PgUserRepository::new(pool.clone()));
-    let refresh_tokens = Arc::new(PgRefreshTokenRepository::new(pool));
-    let revocations = Arc::new(RedisRevocationStore::new(redis));
+    let refresh_tokens = Arc::new(PgRefreshTokenRepository::new(pool.clone()));
+    let revocations = Arc::new(RedisRevocationStore::new(redis, pool));
     let tokens = Arc::new(
         secure_auth_service::infra::security::token::TokenService::new(
             support::JWT_SECRET,
@@ -444,7 +444,23 @@ async fn the_full_stack_signs_a_user_in_against_real_services() {
     assert!(matches!(error, ServiceError::RefreshTokenReuseDetected));
 
     let user_id = claims.user_id().unwrap();
-    assert!(revocations.token_version(user_id).await.unwrap() >= 1);
+    let fresh = auth
+        .login(
+            &email,
+            "correct-horse-battery",
+            None,
+            "127.0.0.1".parse().unwrap(),
+        )
+        .await
+        .unwrap();
+    assert!(auth.refresh(&issued.refresh_token).await.is_err());
+    let current = tokens.verify_access_token(&fresh.access_token).unwrap();
+    assert_eq!(current.ver, 1);
+    auth.check_session(user_id, &current).await.unwrap();
+    assert!(matches!(
+        revocations.check_version(user_id, 0).await,
+        Err(ServiceError::TokenRevoked)
+    ));
 }
 
 #[tokio::test]
@@ -634,4 +650,122 @@ async fn suspended_issuer_cannot_change_or_redeem_pending_invitations() {
             ("invitation.revoked".into(), other.id, invitation.id),
         ]
     );
+}
+
+#[tokio::test]
+async fn concurrent_withdrawals_and_redelivery_preserve_the_newest_revision() {
+    use redis::AsyncCommands;
+    let Some((pool, redis)) = services().await else {
+        return;
+    };
+    let user = User::new(unique_email("delivery"), String::new(), UserRole::User);
+    PgUserRepository::new(pool.clone())
+        .create(&user)
+        .await
+        .unwrap();
+    let ledger = PgRefreshTokenRepository::new(pool.clone());
+    let revoke = || ledger.revoke_all_for_user(user.id, RevocationReason::AdminRevoked, Utc::now());
+    let (first, second) = tokio::join!(revoke(), revoke());
+    assert_eq!((first.unwrap(), second.unwrap()), (0, 0));
+    let revisions: Vec<i64> = sqlx::query_scalar(
+        "SELECT token_version FROM security_audit WHERE subject_id=$1
+         AND action='revision.admin_revoked' ORDER BY sequence",
+    )
+    .bind(user.id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(revisions, [1, 2]);
+
+    // A login authenticated before withdrawal must not create a new chain.
+    let stale = refresh_record(user.id, Uuid::new_v4(), &Uuid::new_v4().to_string());
+    assert!(matches!(
+        ledger.insert(&stale, 0).await,
+        Err(ServiceError::TokenRevoked)
+    ));
+    let store = RedisRevocationStore::new(redis.clone(), pool.clone());
+    let key = format!("rev:user:{}", user.id);
+    let mut conn = redis.get_multiplexed_async_connection().await.unwrap();
+    // Simulate a crash after SET but before acknowledgement. A second
+    // replica skips the leased row and delivers the older event first.
+    store.check_version(user.id, 2).await.unwrap();
+    sqlx::query(
+        "UPDATE revocation_outbox SET attempts=1,next_attempt=now()+interval '1 minute'
+                 WHERE user_id=$1 AND version=2",
+    )
+    .bind(user.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    store.sync_pending(user.id).await.unwrap();
+    let remaining: Vec<i64> =
+        sqlx::query_scalar("SELECT version FROM revocation_outbox WHERE user_id=$1")
+            .bind(user.id)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(remaining, [2]);
+    assert_eq!(conn.get::<_, i64>(&key).await.unwrap(), 2);
+    sqlx::query("UPDATE revocation_outbox SET next_attempt=now() WHERE user_id=$1")
+        .bind(user.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (a, b) = tokio::join!(store.sync_pending(user.id), store.sync_pending(user.id));
+    a.unwrap();
+    b.unwrap();
+    assert_eq!(conn.get::<_, i64>(&key).await.unwrap(), 2);
+    let pending: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM revocation_outbox WHERE user_id=$1")
+            .bind(user.id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(pending, 0);
+}
+
+#[tokio::test]
+async fn a_failed_enqueue_rolls_back_password_revision_and_family_changes() {
+    let Some(pool) = postgres().await else { return };
+    let users = PgUserRepository::new(pool.clone());
+    let ledger = PgRefreshTokenRepository::new(pool.clone());
+    let user = User::new(unique_email("rollback"), "before".into(), UserRole::User);
+    users.create(&user).await.unwrap();
+    let record = refresh_record(user.id, Uuid::new_v4(), &Uuid::new_v4().to_string());
+    ledger.insert(&record, 0).await.unwrap();
+    // Force a constraint violation only for this subject.
+    sqlx::query(
+        "INSERT INTO revocation_outbox(user_id,version,next_attempt) VALUES ($1,1,'infinity')",
+    )
+    .bind(user.id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(users
+        .update_password_hash(user.id, "after", 0)
+        .await
+        .is_err());
+    let unchanged = users.find_by_id(user.id).await.unwrap().unwrap();
+    assert_eq!(unchanged.password_hash, "before");
+    assert_eq!(unchanged.token_version, 0);
+    assert!(!ledger.list_for_user(user.id).await.unwrap()[0].is_revoked());
+    sqlx::query("DELETE FROM revocation_outbox WHERE user_id=$1")
+        .bind(user.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    users
+        .update_password_hash(user.id, "after", 0)
+        .await
+        .unwrap();
+    assert_eq!(
+        users
+            .find_by_id(user.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .token_version,
+        1
+    );
+    assert!(ledger.list_for_user(user.id).await.unwrap()[0].is_revoked());
 }

@@ -235,10 +235,13 @@ async fn login(
         .auth
         .authenticate(&input.email, &input.password, input.totp.as_deref(), ip)
         .await?;
-    let version = state.revocations.token_version(user.id).await?;
+    state
+        .revocations
+        .check_version(user.id, user.token_version)
+        .await?;
     let raw = state
         .browser
-        .start(&state.tokens, &user, version, &device(&headers))
+        .start(&state.tokens, &user, &device(&headers))
         .await
         .map_err(ServiceError::Internal)?;
     Ok(cookie(&raw, MAX_AGE))

@@ -24,7 +24,10 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | `src/infra/security/token.rs` | JWT issuance and verification, plus refresh-token hashing. Centralizes cryptographic choices and claim validation. |
 | `src/infra/repo/user_repo.rs` | Checks durable bearer denials with the account lookup, checks issuer authority and records redemption with account creation. |
 | `src/infra/repo/refresh_token_repo.rs` | Rotates refresh tokens, commits individual logout and global withdrawals, and prunes expired bearer denials. |
-| `src/infra/repo/permission_repo.rs` | Role-grant persistence and Redis permission caching. |
+| `src/infra/repo/permission_repo.rs` | Reads current role versions, serializes grant replacements and writes the policy audit atomically. |
+| `src/infra/repo/permission_repo/cache.rs` | Authenticates Redis snapshots and binds each entry to its role and version. |
+| `migrations/0019_role_policy_versions.sql` | Seeds per-role versions, rotates them on grant changes and protects the policy audit. |
+| `tests/policy_versions.rs` | Exercises delayed fills, concurrent edits, cache faults, direct SQL changes and audit rollback in isolated schemas. |
 | `src/infra/cache/revocation.rs` | Caches committed bearer denials until JWT expiry and mirrors account revisions monotonically. |
 | `src/infra/cache/revocation/outbox.rs` | Claims due revisions, fences acknowledgements by attempt, backs off failures and reports delivery lag. |
 | `migrations/0017_durable_revocations.sql` | Separates legacy and durable revisions, retires legacy browser and delegated sessions and creates the pending delivery queue. |

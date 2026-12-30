@@ -27,9 +27,8 @@ pub struct Config {
     pub jwt_expiration_minutes: i64,
     pub refresh_token_expiration_days: i64,
 
-    /// How long a role's permission set may be served from Redis. Edits drop
-    /// the entry immediately, so this only bounds staleness after a write the
-    /// service did not perform itself.
+    /// Redis retention for immutable policy snapshots. Zero disables this
+    /// cache. PostgreSQL selects the current version on every decision.
     pub permission_cache_seconds: u64,
 
     /// Comma-separated origin list, or `*` for any origin.

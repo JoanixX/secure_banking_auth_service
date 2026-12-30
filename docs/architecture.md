@@ -179,18 +179,66 @@ compatible verifier if recovery is needed.
 
 ## Roles in the token, permissions outside it
 
-The service compares the role in the token with the current account and
-resolves its permissions from `role_permissions` through the Redis cache.
+Authentication compares the JWT role with the current account. A change to
+an individual's role ends their sessions. Changing a global role's permission
+set affects everyone with that role while keeping their sessions intact.
+Application and team grants continue to use their own live queries.
 
-The split follows from how often each changes. A user's role changes rarely, and
-when it does the service can afford to end their sessions — which it does,
-precisely so a demotion is not delayed until the old token expires. A role's
-permissions are operational configuration that an administrator may edit at any
-time, and those edits should not require anyone to sign in again.
+### Reading a global policy
 
-Storing permissions in the token instead would make both worse: the token grows
-with every grant, and an edit would take up to fifteen minutes to take effect
-with no way to hurry it.
+1. Read the role's UUID from `role_policy_versions` on the PostgreSQL primary.
+   A missing row or failed query stops authorization, even with a warm cache.
+2. Look up `perms:v2:{role}:{version}`. Verify the HMAC-SHA256 tag before
+   decoding the payload, then compare the embedded role and UUID with the
+   requested pair. This prevents replaying a genuine entry under another key.
+   The adapter derives a separate key from the configured MFA root with the
+   label `rbac/permission-cache/v1`. Root compromise affects both uses.
+3. On a miss, eviction, invalid record or Redis error, read the UUID and grants
+   together in one SQL statement. An edit during the lookup can change the
+   UUID. Fill only the key selected by that statement, including for an empty
+   set. A failed fill leaves the SQL decision intact. Each cache read or fill
+   has a 200 ms budget. Session revocation checks still require Redis.
+
+A reader that saw version A may finish writing its cache entry after another
+instance commits B. Checks that start after that commit see B or a later
+version, so they cannot use A. This requires a current primary and upgraded
+readers. A check overlapping the commit may finish with A. An already
+authorized operation can complete. Sensitive writers that need a stronger
+boundary must recheck authority inside their transaction.
+
+`AUTH_PERMISSION_CACHE_SECONDS` controls retention (default 300, zero skips
+the permission cache). A hit still costs one database query and a cache
+lookup. A miss adds a second query and a best-effort fill. With seven grants
+per role, benchmark against reading the set directly before scaling out.
+
+### Editing and auditing
+
+The API checks fresh proof and the target role restrictions. The repository
+locks the editor account for a shared read, locks the editor and target role
+rows in stable order and rechecks `roles:write`. Empty roles have lockable
+rows. Concurrent full replacements serialize, with the last committed set
+winning. The API has no optimistic conflict check for a stale admin form.
+
+The transaction compares sorted, distinct grants, changes only the differences
+and records the operator, role, time, versions and both sets in
+`role_policy_audit`. An audit failure rolls back the edit. Equal sets leave
+the version and audit unchanged. A trigger rejects updates, deletes and
+truncation of audit records. Protect database ownership separately.
+
+Migration `0019` assigns a UUID to each role, including empty built-in roles.
+Triggers rotate versions on grant inserts, deletes, updates (both roles on a
+move) and truncation. Only the final committed value becomes visible. Direct
+SQL changes rotate versions but bypass API checks and actor attribution.
+Restrict writes to policy tables and keep the triggers enabled.
+
+### Upgrade and recovery
+
+Drain legacy readers and writers before enabling edits. Apply `0019` after
+`0018` and start all instances against the same primary. Old unversioned
+entries expire naturally. Keep the migration and audit history during
+recovery. Route traffic only to compatible builds, since legacy readers can
+reuse stale grants. After restoring a backup, reconcile any lost changes and
+rotate versions before resuming authorization.
 
 ## Delegated authorization
 
@@ -207,7 +255,6 @@ and session state. The private HS256 secret stays inside the identity service.
 
 ## Remaining work
 
-- **Bounded permission propagation.** Instances use the same Redis keys when
-  they share a cache. A role edit deletes its key, but a concurrent cache fill
-  can repopulate it with stale data. A versioned design needs to prove freshness
-  under concurrent edits, eviction and failover.
+- Measure global authorization latency with and without Redis snapshots.
+  Exercise primary failover under load and verify that promotion preserves
+  acknowledged policy changes before reopening traffic.

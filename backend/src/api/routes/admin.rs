@@ -127,7 +127,7 @@ pub(super) async fn replace_role_permissions(
 
     state
         .admin
-        .set_role_permissions(caller.user_id, role, &permissions)
+        .set_role_permissions(caller.into(), role, &permissions)
         .await?;
 
     Ok(StatusCode::NO_CONTENT)

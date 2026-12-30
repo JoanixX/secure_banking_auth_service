@@ -66,6 +66,7 @@ pub fn build_state(config: Config, pool: sqlx::PgPool, redis: redis::Client) -> 
         pool,
         redis,
         config.permission_cache_seconds,
+        &config.mfa_key,
     ));
 
     let tokens = Arc::new(TokenService::new(

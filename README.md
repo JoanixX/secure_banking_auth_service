@@ -157,7 +157,11 @@ requires `users:write` before the service checks the target account.
 ```
 
 Authentication runs before authorization. The global role travels in the JWT.
-The service resolves the role's permissions through Redis and PostgreSQL.
+Every global permission check reads the role's current policy version from
+the PostgreSQL primary. Redis can serve only a matching authenticated snapshot.
+For example, withdrawing `users:read` from moderators blocks the next directory
+check with the same JWT across upgraded instances. A delayed cache write
+can populate only the old version. See the [consistency and rollout rules](docs/architecture.md#roles-in-the-token-permissions-outside-it).
 Application access uses the authenticated subject and live PostgreSQL data.
 
 ### Fresh verification for sensitive writes
@@ -456,13 +460,14 @@ Specifically:
   managed keys and an emergency withdrawal process remain pending.
 - **Throttling covers login, consent starts, incident proofs and demo runs.** Registration, refresh, password changes
   and other routes still need budgets. The thresholds need load testing.
-- **Audit coverage is partial.** Incident actions and family revocations are
-  persisted. Broad policy auditing, export and independent tamper protection
-  are pending.
-- **Permission decisions depend on Redis cache freshness.** The adapter uses
-  shared Redis keys and deletes the role key on edits. A concurrent stale read
-  can repopulate the key, so invalidation alone does not establish a propagation
-  bound.
+- **Audit coverage is partial.** Effective global grant edits through the API
+  record the operator and both permission sets in the same transaction.
+  Direct SQL changes need separate auditing. Export and independent tamper
+  protection remain pending.
+- **Global permissions require a current primary.** Every decision costs a
+  database read even with a warm cache. A check already under way when a
+  change commits can finish with its previous decision. Measure latency and
+  test primary failover before relying on this boundary in production.
 - **Email delivery and ownership verification are pending.** A code proves
   possession of an invitation. The issuer must verify the recipient separately.
   Self-service password reset, lost-device recovery, MFA key rotation,

@@ -357,8 +357,16 @@ and two invited users.
 ## Permissions
 
 Grants live in the `role_permissions` table and are editable at runtime through
-`PUT /api/v1/admin/roles/{role}/permissions`. The values below are what
-`migrations/0003_role_permissions.sql` seeds.
+`PUT /api/v1/admin/roles/{role}/permissions`. A successful `204` replaces the
+whole set. Reordering or repeating the same names leaves the policy version
+unchanged. Each request still requires [fresh proof](#administrative-step-up).
+Concurrent edits serialize and the last committed set wins.
+
+After a change commits, the next global permission check against the primary
+uses the new policy or a later one, even with an existing JWT. For example,
+removing `users:read` from `moderator` makes a subsequent authenticated
+directory request return `403 permission_denied`. In-flight checks may finish
+under the previous policy. A failed policy audit rolls back the change.
 
 | Permission | Grants access to |
 |---|---|

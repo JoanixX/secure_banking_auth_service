@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::core::error::ServiceResult;
+use crate::domain::access::Actor;
 use crate::domain::invitation::Invitation;
 use crate::domain::permission::Permission;
 use crate::domain::session::{RefreshTokenRecord, RevocationReason};
@@ -117,6 +118,7 @@ pub trait PermissionResolver: Send + Sync {
     async fn grants(&self) -> ServiceResult<Vec<(UserRole, Permission)>>;
     async fn replace_role_permissions(
         &self,
+        actor: Actor,
         role: UserRole,
         permissions: &[Permission],
     ) -> ServiceResult<()>;

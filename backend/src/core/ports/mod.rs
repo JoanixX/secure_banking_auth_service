@@ -29,6 +29,8 @@ pub trait UserRepository: Send + Sync {
     async fn create_invited(&self, user: &User, token_hash: &str) -> ServiceResult<User>;
     async fn find_by_email(&self, email: &str) -> ServiceResult<Option<User>>;
     async fn find_by_id(&self, id: Uuid) -> ServiceResult<Option<User>>;
+    /// Read the account and exclude durable token denials in one snapshot.
+    async fn find_for_session(&self, id: Uuid, jti: Uuid) -> ServiceResult<Option<User>>;
     async fn list(&self, limit: i64, offset: i64) -> ServiceResult<Vec<User>>;
     async fn update_role(
         &self,
@@ -62,6 +64,16 @@ pub trait RefreshTokenRepository: Send + Sync {
     /// reuse.
     async fn rotate(&self, id: Uuid, successor: &RefreshTokenRecord) -> ServiceResult<bool>;
 
+    /// Commit one bearer denial, its audit event and any matching
+    /// owner-scoped refresh family withdrawal atomically.
+    async fn logout(
+        &self,
+        user_id: Uuid,
+        jti: Uuid,
+        expires_at: DateTime<Utc>,
+        refresh_hash: Option<&str>,
+    ) -> ServiceResult<()>;
+
     /// Reuse advances the account revision once per newly burned family.
     /// A normal logout affects only the presented chain.
     async fn revoke_family(
@@ -85,11 +97,9 @@ pub trait RefreshTokenRepository: Send + Sync {
 /// Revocation checks and post-commit propagation.
 #[async_trait]
 pub trait RevocationStore: Send + Sync {
-    /// Deny a single access token until `expires_at`, after which the token is
-    /// worthless anyway and the entry can disappear on its own.
-    async fn revoke_jti(&self, jti: &str, expires_at: DateTime<Utc>) -> ServiceResult<()>;
-
-    async fn is_jti_revoked(&self, jti: &str) -> ServiceResult<bool>;
+    /// Cache a committed denial. A miss always requires durable validation.
+    async fn cache_denial(&self, jti: Uuid, expires_at: DateTime<Utc>) -> ServiceResult<()>;
+    async fn has_cached_denial(&self, jti: Uuid) -> ServiceResult<bool>;
 
     /// Compare the authoritative revision with the cache, repairing lost
     /// entries. A higher cached revision or an unavailable cache denies use.

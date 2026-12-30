@@ -65,7 +65,7 @@ verification succeeds.
 | Stolen operator session | Fresh WebAuthn assertion for portal directory revocation. Fresh operator proof for bearer writes to account privileges, invitations, memberships and grants. | Passwords remain replayable. Protect clients against phishing and same-origin script compromise. |
 | Browser session theft or forgery | Secure, HttpOnly, Strict cookie, exact Origin on writes, session-bound CSRF and encrypted server-side tokens. Idle limit of 30 minutes and absolute limit of 12 hours. | Cookie replay and same-origin script abuse remain possible. Isolate keys and test revocation under load. |
 | Refresh theft or replay | Hashed single-use refresh tokens, atomic rotation and family revocation. A concurrent duplicate can terminate the family. | Serialize refresh on the client, require reauthentication on ambiguous replay, and evaluate sender binding before permitting retry recovery. |
-| Access theft and stale decisions | First-party HS256 JWTs default to 15 minutes. Delegated RS256 access tokens require a live Redis session and expire in five minutes. PostgreSQL enforces account revisions and incident epochs on protected reads. | Loss of a single-token deny entry can restore that bearer until expiry. Test containment across regions and in-flight writes. |
+| Access theft and stale decisions | First-party HS256 JWTs default to 15 minutes. Delegated RS256 access tokens require a live Redis session and expire in five minutes. PostgreSQL enforces individual first-party denials, account revisions and incident epochs. | An unspent refresh credential can still issue tokens after bearer-only logout. Test containment across regions and in-flight writes. |
 | Cross-application or delegated privilege | Delegated tokens bind client, application audience and scope. Code exchange requires S256 PKCE. Online checks enforce current team grants and durable offline session revocation. | Object-level checks in resource services, sender binding and durable replay protection across failover. |
 | Service credential theft | Separate service identities, report audiences, issuance budgets, secret rotation and online token revocation. | Sender binding, coordinated rotation without interruption and audit retention. |
 | Incident handling and audit | PostgreSQL incident history, a priority test inbox, reauthenticated voting, durable suspension and assisted password recovery. | Independent evidence verification, immutable export, production delivery and formal retention. |
@@ -117,10 +117,11 @@ A JWT is a signed statement about the past, and its holder cannot be made to
 forget it. That is the well-known cost of stateless tokens, and it is why every
 access token carries session claims including `jti`, `rev` and `mfa_verified`.
 
-`jti` is a unique token id. Denying one specific token — a sign-out — writes
-`revoked:jti:<id>` to Redis with a TTL equal to the token's remaining life, so
-the entry disappears exactly when it stops meaning anything and the deny list
-cannot grow without bound.
+`jti` identifies one first-party JWT. Signing out with `{}` denies that
+bearer and leaves refresh credentials usable. To end a device session, send
+its refresh token too. PostgreSQL commits the denial, the matching family
+withdrawal and the audit together. Redis can reject a known token early.
+Losing its copy cannot restore a [durably denied bearer](docs/architecture.md#individual-logout).
 
 `rev` must equal the current PostgreSQL account revision. The service
 commits the revision, session withdrawals, audit and a pending Redis update
@@ -168,7 +169,11 @@ The proof is valid once for that browser, action and target. PostgreSQL
 commits a unique audit record and session withdrawal together. Redis delivery
 can finish asynchronously after the operator receives success.
 
-**Client migration required.** Drain old instances before SQLx migration 0017.
+**Upgrade from 0017.** Apply SQLx migration 0018 on every installation.
+Existing JWTs keep their wire format. Follow the [cutover procedure](docs/architecture.md#upgrade-through-migration-0018)
+to protect earlier sign-outs that were recorded only in Redis.
+
+**Upgrading from 0016 or earlier.** Drain old instances before SQLx migration 0017.
 Discard cached access tokens. Browser users sign in again and OAuth clients
 need fresh consent. Valid standalone first-party refresh tokens can rotate.
 Refresh cached portal pages and update [bearer clients](docs/API.md#administrative-step-up).

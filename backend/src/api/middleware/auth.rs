@@ -71,11 +71,7 @@ async fn authorize(
         return Err(ServiceError::TokenRevoked.into());
     }
 
-    if state.revocations.is_jti_revoked(&claims.jti).await? {
-        return Err(ServiceError::TokenRevoked.into());
-    }
-
-    // Check the live account revision and incident epoch even on cache hits.
+    // A missing Redis key still requires the durable session check.
     state.auth.check_session(user_id, &claims).await?;
     Ok(AuthenticatedUser {
         user_id,

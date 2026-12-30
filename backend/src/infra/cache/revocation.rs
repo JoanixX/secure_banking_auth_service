@@ -8,8 +8,8 @@ use crate::core::ports::RevocationStore;
 
 mod outbox;
 
-/// Redis owns the single-token deny list and mirrors account revisions.
-/// Only PostgreSQL can allocate a new revision.
+/// Redis mirrors individual denials and account revisions. Only a positive
+/// cache hit can decide an individual denial without consulting PostgreSQL.
 pub struct RedisRevocationStore {
     client: redis::Client,
     pool: sqlx::PgPool,
@@ -27,7 +27,7 @@ impl RedisRevocationStore {
             .map_err(|e| ServiceError::Internal(anyhow::Error::new(e)))
     }
 
-    fn jti_key(jti: &str) -> String {
+    fn jti_key(jti: Uuid) -> String {
         format!("revoked:jti:{jti}")
     }
 
@@ -57,28 +57,25 @@ impl RedisRevocationStore {
 
 #[async_trait]
 impl RevocationStore for RedisRevocationStore {
-    async fn revoke_jti(&self, jti: &str, expires_at: DateTime<Utc>) -> ServiceResult<()> {
-        let ttl = (expires_at - Utc::now()).num_seconds();
-        if ttl <= 0 {
-            // The token has already expired, so verification rejects it without
-            // help. Writing the key would only add a row that means nothing.
+    async fn cache_denial(&self, jti: Uuid, expires_at: DateTime<Utc>) -> ServiceResult<()> {
+        if expires_at <= Utc::now() {
             return Ok(());
         }
 
+        // Use the signed absolute expiry even if publication was delayed.
         let mut conn = self.connection().await?;
-        let _: () = conn
-            .set_ex(Self::jti_key(jti), 1_u8, ttl as u64)
+        redis::cmd("SET")
+            .arg(Self::jti_key(jti))
+            .arg(1_u8)
+            .arg("EXAT")
+            .arg(expires_at.timestamp())
+            .query_async::<()>(&mut conn)
             .await
-            .map_err(|e| ServiceError::Internal(anyhow::Error::new(e)))?;
-
-        Ok(())
+            .map_err(|e| ServiceError::Internal(e.into()))
     }
 
-    async fn is_jti_revoked(&self, jti: &str) -> ServiceResult<bool> {
+    async fn has_cached_denial(&self, jti: Uuid) -> ServiceResult<bool> {
         let mut conn = self.connection().await?;
-        // A Redis failure surfaces as an error rather than a `false`. Treating
-        // an unreachable deny list as "nothing is revoked" would turn an outage
-        // into an authorization bypass.
         conn.exists(Self::jti_key(jti))
             .await
             .map_err(|e| ServiceError::Internal(anyhow::Error::new(e)))

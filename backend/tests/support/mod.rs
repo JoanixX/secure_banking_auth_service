@@ -83,6 +83,7 @@ pub struct InMemoryUserRepository {
     users: Mutex<HashMap<Uuid, User>>,
     pending: Mutex<HashMap<String, Invitation>>,
     records: Mutex<HashMap<Uuid, RefreshTokenRecord>>,
+    denied: Mutex<HashSet<Uuid>>,
 }
 
 #[async_trait]
@@ -165,6 +166,14 @@ impl UserRepository for InMemoryUserRepository {
 
     async fn find_by_id(&self, id: Uuid) -> ServiceResult<Option<User>> {
         Ok(self.users.lock().unwrap().get(&id).cloned())
+    }
+
+    async fn find_for_session(&self, id: Uuid, jti: Uuid) -> ServiceResult<Option<User>> {
+        let users = self.users.lock().unwrap();
+        if self.denied.lock().unwrap().contains(&jti) {
+            return Ok(None);
+        }
+        Ok(users.get(&id).cloned())
     }
 
     async fn list(&self, limit: i64, offset: i64) -> ServiceResult<Vec<User>> {
@@ -296,6 +305,32 @@ impl RefreshTokenRepository for InMemoryUserRepository {
         Ok(true)
     }
 
+    async fn logout(
+        &self,
+        user_id: Uuid,
+        jti: Uuid,
+        expires_at: DateTime<Utc>,
+        refresh_hash: Option<&str>,
+    ) -> ServiceResult<()> {
+        let _accounts = self.users.lock().unwrap();
+        let now = Utc::now();
+        if expires_at <= now || !self.denied.lock().unwrap().insert(jti) {
+            return Err(ServiceError::TokenRevoked);
+        }
+        let mut records = self.records.lock().unwrap();
+        let family = records
+            .values()
+            .find(|row| row.user_id == user_id && Some(row.token_hash.as_str()) == refresh_hash)
+            .map(|row| row.family_id);
+        for row in records.values_mut() {
+            if row.user_id == user_id && Some(row.family_id) == family && row.revoked_at.is_none() {
+                row.revoked_at = Some(now);
+                row.revoked_reason = Some(RevocationReason::Logout.as_str().to_owned());
+            }
+        }
+        Ok(())
+    }
+
     async fn revoke_family(
         &self,
         family_id: Uuid,
@@ -356,23 +391,23 @@ impl InMemoryUserRepository {
 
 #[derive(Default)]
 pub struct InMemoryRevocationStore {
-    jtis: Mutex<HashMap<String, DateTime<Utc>>>,
+    jtis: Mutex<HashMap<Uuid, DateTime<Utc>>>,
     versions: Mutex<HashMap<Uuid, i64>>,
 }
 
 #[async_trait]
 impl RevocationStore for InMemoryRevocationStore {
-    async fn revoke_jti(&self, jti: &str, expires_at: DateTime<Utc>) -> ServiceResult<()> {
-        self.jtis.lock().unwrap().insert(jti.to_owned(), expires_at);
+    async fn cache_denial(&self, jti: Uuid, expires_at: DateTime<Utc>) -> ServiceResult<()> {
+        self.jtis.lock().unwrap().insert(jti, expires_at);
         Ok(())
     }
 
-    async fn is_jti_revoked(&self, jti: &str) -> ServiceResult<bool> {
+    async fn has_cached_denial(&self, jti: Uuid) -> ServiceResult<bool> {
         let jtis = self.jtis.lock().unwrap();
         // Stands in for Redis expiry: an entry past its expiry answers the same
         // as a missing one.
         Ok(jtis
-            .get(jti)
+            .get(&jti)
             .is_some_and(|expires_at| *expires_at > Utc::now()))
     }
 

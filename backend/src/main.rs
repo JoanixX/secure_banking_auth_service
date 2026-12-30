@@ -53,6 +53,8 @@ async fn main() -> Result<()> {
     infra::cache::ping(&redis).await?;
     info!("revocation store ready");
 
+    infra::repo::refresh_token_repo::PgRefreshTokenRepository::new(pool.clone())
+        .start_denial_cleanup();
     infra::cache::revocation::RedisRevocationStore::new(redis.clone(), pool.clone()).start();
     let state = build_state(config.clone(), pool.clone(), redis);
     let router = if showcase {

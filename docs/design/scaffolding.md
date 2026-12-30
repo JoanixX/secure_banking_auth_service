@@ -22,13 +22,15 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | `src/infra/security/totp.rs` | Provisions encrypted seeds, verifies time steps and rejects replay across replicas. |
 | `src/infra/security/hashing.rs` | Argon2id password operations. Isolates password-hashing parameters and error handling. |
 | `src/infra/security/token.rs` | JWT issuance and verification, plus refresh-token hashing. Centralizes cryptographic choices and claim validation. |
-| `src/infra/repo/user_repo.rs` | Checks live issuer authority including suspension and records redemption with account creation. |
-| `src/infra/repo/refresh_token_repo.rs` | Stores refresh families, rotates tokens and shares transaction-aware withdrawal across first-party and delegated sessions. |
+| `src/infra/repo/user_repo.rs` | Checks durable bearer denials with the account lookup, checks issuer authority and records redemption with account creation. |
+| `src/infra/repo/refresh_token_repo.rs` | Rotates refresh tokens, commits individual logout and global withdrawals, and prunes expired bearer denials. |
 | `src/infra/repo/permission_repo.rs` | Role-grant persistence and Redis permission caching. |
-| `src/infra/cache/revocation.rs` | Stores single-token denials and atomically advances the Redis mirror on delivery or read repair. |
+| `src/infra/cache/revocation.rs` | Caches committed bearer denials until JWT expiry and mirrors account revisions monotonically. |
 | `src/infra/cache/revocation/outbox.rs` | Claims due revisions, fences acknowledgements by attempt, backs off failures and reports delivery lag. |
 | `migrations/0017_durable_revocations.sql` | Separates legacy and durable revisions, retires legacy browser and delegated sessions and creates the pending delivery queue. |
 | `tests/durable_revocations.rs` | Exercises account withdrawal during a cache failure, parallel worker recovery and eviction after acknowledgement. |
+| `migrations/0018_individual_logout.sql` | Stores denied first-party token IDs with an expiry index for bounded cleanup. |
+| `tests/individual_logout.rs` | Exercises cross-instance denial, cache loss, browser renewal, ownership, rollback, cleanup and racing rotation. |
 | `src/infra/db/mod.rs` | Database pool and migration startup. |
 | `src/api/dtos/auth.rs` | Credential input validation and explicit auth responses. |
 | `src/api/dtos/admin.rs` | Administrative request validation and public response types. |

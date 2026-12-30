@@ -32,7 +32,7 @@ pub struct Claims {
     pub iat: i64,
     /// Unique token id. JWTs cannot be withdrawn before they expire, so each
     /// one carries an identifier that a deny list can name.
-    pub jti: String,
+    pub jti: Uuid,
     /// The user's token version at issuance. Incrementing the stored version
     /// invalidates every token that carries a lower one, which is how an
     /// unbounded number of live tokens is retired with a single write.
@@ -133,7 +133,7 @@ impl TokenService {
             role,
             iat: now.timestamp(),
             exp: (now + self.access_ttl).timestamp(),
-            jti: Uuid::new_v4().to_string(),
+            jti: Uuid::new_v4(),
             ver: token_version,
             mfa_verified,
         };
@@ -147,9 +147,13 @@ impl TokenService {
     /// Verify signature, expiry, issuer and audience. Says nothing about
     /// revocation — that is the revocation store's job, one layer up.
     pub fn verify_access_token(&self, token: &str) -> Result<Claims> {
-        decode::<Claims>(token, &self.decoding_key, &self.validation)
-            .map(|data| data.claims)
-            .map_err(|e| anyhow!("access token rejected: {e}"))
+        let claims = decode::<Claims>(token, &self.decoding_key, &self.validation)
+            .map_err(|e| anyhow!("access token rejected: {e}"))?
+            .claims;
+        // The library accepts equality at second precision. Treat exp as
+        // an exclusive boundary, including when a Redis denial just expired.
+        anyhow::ensure!(claims.exp > Utc::now().timestamp(), "access token expired");
+        Ok(claims)
     }
 
     /// Generate a refresh token from 32 bytes of OS entropy.
@@ -304,6 +308,29 @@ mod tests {
             .unwrap();
 
         assert!(service().verify_access_token(&token).is_err());
+    }
+
+    #[test]
+    fn reject_the_expiration_second_and_malformed_identifiers() {
+        let service = service();
+        let (_, claims) = service
+            .issue_access_token(Uuid::new_v4(), UserRole::User, 0, false)
+            .unwrap();
+        let sign = |claims: &serde_json::Value| {
+            encode(
+                &Header::new(Algorithm::HS256),
+                claims,
+                &service.encoding_key,
+            )
+            .unwrap()
+        };
+        let mut invalid = serde_json::to_value(claims).unwrap();
+        assert!(invalid["jti"].is_string());
+        let mut expired = invalid.clone();
+        expired["exp"] = Utc::now().timestamp().into();
+        assert!(service.verify_access_token(&sign(&expired)).is_err());
+        invalid["jti"] = "invalid".into();
+        assert!(service.verify_access_token(&sign(&invalid)).is_err());
     }
 
     #[test]

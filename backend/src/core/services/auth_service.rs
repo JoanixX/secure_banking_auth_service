@@ -128,9 +128,12 @@ impl AuthService {
     }
 
     pub async fn check_session(&self, id: Uuid, claims: &Claims) -> ServiceResult<()> {
+        if self.revocations.has_cached_denial(claims.jti).await? {
+            return Err(ServiceError::TokenRevoked);
+        }
         let current = self
             .users
-            .find_by_id(id)
+            .find_for_session(id, claims.jti)
             .await?
             .ok_or(ServiceError::TokenRevoked)?;
         if !current.is_active
@@ -335,22 +338,24 @@ impl AuthService {
         let expires_at = claims
             .expires_at()
             .ok_or_else(|| ServiceError::Internal(anyhow::anyhow!("token carries no expiry")))?;
-        self.revocations.revoke_jti(&claims.jti, expires_at).await?;
+        let user_id = claims.user_id().map_err(ServiceError::Internal)?;
+        let digest = presented_refresh.map(hash_refresh_token);
+        self.refresh_tokens
+            .logout(user_id, claims.jti, expires_at, digest.as_deref())
+            .await?;
 
-        if let Some(presented) = presented_refresh {
-            let token_hash = hash_refresh_token(presented);
-            if let Some(record) = self.refresh_tokens.find_by_hash(&token_hash).await? {
-                // Only the owner of a chain may close it, otherwise a stolen
-                // refresh token would double as a denial-of-service tool
-                // against its rightful holder.
-                if record.user_id == claims.user_id().map_err(ServiceError::Internal)? {
-                    self.refresh_tokens
-                        .revoke_family(record.family_id, RevocationReason::Logout, Utc::now())
-                        .await?;
-                }
-            }
+        // Only the database commit determines success. Every cache miss
+        // checks the durable denial alongside the existing account lookup.
+        if !matches!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(500),
+                self.revocations.cache_denial(claims.jti, expires_at)
+            )
+            .await,
+            Ok(Ok(()))
+        ) {
+            warn!("Individual logout committed without a Redis mirror");
         }
-
         Ok(())
     }
 

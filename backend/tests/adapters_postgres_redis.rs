@@ -332,7 +332,17 @@ async fn the_shipped_grants_are_served_and_an_edit_is_visible_immediately() {
     let Some((pool, redis)) = services().await else {
         return;
     };
-    let resolver = CachedPermissionResolver::new(pool, redis, 300);
+    let admin = User::new(unique_email("editor"), String::new(), UserRole::Admin);
+    PgUserRepository::new(pool.clone())
+        .create(&admin)
+        .await
+        .unwrap();
+    let actor = secure_auth_service::domain::access::Actor {
+        id: admin.id,
+        role: admin.role,
+    };
+    let resolver =
+        CachedPermissionResolver::new(pool, redis, 300, &support::test_config(15).mfa_key);
 
     let seeded = support::seed_grants();
     for role in UserRole::ALL {
@@ -344,12 +354,10 @@ async fn the_shipped_grants_are_served_and_an_edit_is_visible_immediately() {
         );
     }
 
-    // Read once more so the value is certainly cached, then change it. If the
-    // write did not invalidate the cache, the next read would return the stale
-    // set and this assertion would fail.
+    // A warm cache must not extend a withdrawn permission's lifetime.
     let _ = resolver.permissions_for(UserRole::Moderator).await.unwrap();
     resolver
-        .replace_role_permissions(UserRole::Moderator, &[Permission::ProfileRead])
+        .replace_role_permissions(actor, UserRole::Moderator, &[Permission::ProfileRead])
         .await
         .unwrap();
 
@@ -365,7 +373,7 @@ async fn the_shipped_grants_are_served_and_an_edit_is_visible_immediately() {
         .copied()
         .collect();
     resolver
-        .replace_role_permissions(UserRole::Moderator, &restored)
+        .replace_role_permissions(actor, UserRole::Moderator, &restored)
         .await
         .unwrap();
 }

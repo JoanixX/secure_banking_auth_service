@@ -513,6 +513,7 @@ impl PermissionResolver for SeededPermissionResolver {
 
     async fn replace_role_permissions(
         &self,
+        _actor: secure_auth_service::domain::access::Actor,
         role: UserRole,
         permissions: &[Permission],
     ) -> ServiceResult<()> {

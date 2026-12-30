@@ -155,7 +155,7 @@ impl AdminService {
     /// Replace the permissions granted to a role.
     pub async fn set_role_permissions(
         &self,
-        actor_id: Uuid,
+        actor: Actor,
         role: UserRole,
         permissions: &[Permission],
     ) -> ServiceResult<()> {
@@ -170,11 +170,11 @@ impl AdminService {
         }
 
         self.permissions
-            .replace_role_permissions(role, permissions)
+            .replace_role_permissions(actor, role, permissions)
             .await?;
 
         info!(
-            %actor_id,
+            actor_id = %actor.id,
             role = role.as_str(),
             granted = permissions.len(),
             "role permissions replaced"

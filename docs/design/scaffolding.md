@@ -13,7 +13,7 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | `src/api/routes/access.rs` | Requires fresh credentials on membership, assignment and grant writes, including both batch endpoints. |
 | `src/domain/invitation.rs` | Issuer, normalized address, credential digest and expiration. Keeps raw codes out of persistence. |
 | `src/domain/user.rs` | Identity, email normalization and global role. Excludes password hashes from serialized users. |
-| `src/domain/permission.rs` | Stable permission identifiers. Centralizes their vocabulary for guards and storage. |
+| `src/domain/permission.rs` | Defines permission identifiers and binds each reviewed role policy to its version and complete grant set. |
 | `src/domain/session.rs` | Refresh credential records, validity and revocation reasons. Keeps lifecycle state independent of HTTP and Redis. |
 | `src/core/ports/mod.rs` | Repository, revocation and permission contracts. Allows rules to run against in-memory adapters. |
 | `src/core/services/auth_service.rs` | Registration, login, rotation and logout orchestration. Keeps credential policy out of handlers. |
@@ -24,10 +24,10 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | `src/infra/security/token.rs` | JWT issuance and verification, plus refresh-token hashing. Centralizes cryptographic choices and claim validation. |
 | `src/infra/repo/user_repo.rs` | Checks durable bearer denials with the account lookup, checks issuer authority and records redemption with account creation. |
 | `src/infra/repo/refresh_token_repo.rs` | Rotates refresh tokens, commits individual logout and global withdrawals, and prunes expired bearer denials. |
-| `src/infra/repo/permission_repo.rs` | Reads current role versions, serializes grant replacements and writes the policy audit atomically. |
+| `src/infra/repo/permission_repo.rs` | Reads policy snapshots, checks the reviewed version under lock and commits replacements with their audit records. |
 | `src/infra/repo/permission_repo/cache.rs` | Authenticates Redis snapshots and binds each entry to its role and version. |
 | `migrations/0019_role_policy_versions.sql` | Seeds per-role versions, rotates them on grant changes and protects the policy audit. |
-| `tests/policy_versions.rs` | Exercises delayed fills, concurrent edits, cache faults, direct SQL changes and audit rollback in isolated schemas. |
+| `tests/policy_versions.rs` | Exercises delayed fills, stale edits, competing writers, proof replay, SQL changes and audit rollback in isolated schemas. |
 | `src/infra/cache/revocation.rs` | Caches committed bearer denials until JWT expiry and mirrors account revisions monotonically. |
 | `src/infra/cache/revocation/outbox.rs` | Claims due revisions, fences acknowledgements by attempt, backs off failures and reports delivery lag. |
 | `migrations/0017_durable_revocations.sql` | Separates legacy and durable revisions, retires legacy browser and delegated sessions and creates the pending delivery queue. |
@@ -36,7 +36,7 @@ The Rust crate separates the domain, use cases, adapters and HTTP routes.
 | `tests/individual_logout.rs` | Exercises cross-instance denial, cache loss, browser renewal, ownership, rollback, cleanup and racing rotation. |
 | `src/infra/db/mod.rs` | Database pool and migration startup. |
 | `src/api/dtos/auth.rs` | Credential input validation and explicit auth responses. |
-| `src/api/dtos/admin.rs` | Administrative request validation and public response types. |
+| `src/api/dtos/admin.rs` | Requires a reviewed UUID on permission replacements and returns a version for each role. |
 | `src/api/extract.rs` | Extracts authenticated callers, validates payloads and checks fresh operator proof on sensitive requests. |
 | `src/api/middleware/auth.rs` | Authenticates the request and checks revocation. |
 | `src/api/middleware/rbac.rs` | Enforces the route's required permission. |

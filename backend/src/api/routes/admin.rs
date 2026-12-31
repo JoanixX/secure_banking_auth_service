@@ -90,15 +90,12 @@ pub async fn list_role_grants(
 ) -> ApiResult<Json<Vec<RoleGrantsResponse>>> {
     let grants = state.admin.grants().await?;
 
-    let responses = UserRole::ALL
+    let responses = grants
         .into_iter()
-        .map(|role| RoleGrantsResponse {
-            role,
-            permissions: grants
-                .iter()
-                .filter(|(granted_role, _)| *granted_role == role)
-                .map(|(_, permission)| permission.to_string())
-                .collect(),
+        .map(|policy| RoleGrantsResponse {
+            role: policy.role,
+            version: policy.version,
+            permissions: policy.permissions.iter().map(ToString::to_string).collect(),
         })
         .collect();
 
@@ -127,7 +124,7 @@ pub(super) async fn replace_role_permissions(
 
     state
         .admin
-        .set_role_permissions(caller.into(), role, &permissions)
+        .set_role_permissions(caller.into(), role, payload.expected_version, &permissions)
         .await?;
 
     Ok(StatusCode::NO_CONTENT)

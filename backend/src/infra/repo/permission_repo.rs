@@ -10,7 +10,11 @@ use uuid::Uuid;
 
 use crate::core::error::{ServiceError, ServiceResult};
 use crate::core::ports::PermissionResolver;
-use crate::domain::{access::Actor, permission::Permission, user::UserRole};
+use crate::domain::{
+    access::Actor,
+    permission::{Permission, RolePolicy},
+    user::UserRole,
+};
 use cache::PolicyCache;
 
 pub struct CachedPermissionResolver {
@@ -67,30 +71,48 @@ impl PermissionResolver for CachedPermissionResolver {
         Ok(grants)
     }
 
-    async fn grants(&self) -> ServiceResult<Vec<(UserRole, Permission)>> {
-        // Report all roles from one snapshot even during simultaneous edits.
-        let rows: Vec<(String, String)> =
-            sqlx::query_as("SELECT role,permission FROM role_permissions")
-                .fetch_all(&self.pool)
-                .await
-                .map_err(db)?;
-        let mut grants = Vec::new();
-        for role in UserRole::ALL {
-            let mut permissions: Vec<Permission> = rows
-                .iter()
-                .filter(|(name, _)| name == role.as_str())
-                .filter_map(|(_, permission)| permission.parse().ok())
-                .collect();
-            permissions.sort();
-            grants.extend(permissions.into_iter().map(|permission| (role, permission)));
-        }
-        Ok(grants)
+    async fn grants(&self) -> ServiceResult<Vec<RolePolicy>> {
+        // One statement pairs each version with its grants, including empty
+        // policies. A separate version query could bless an outdated form.
+        let rows: Vec<(String, Uuid, Vec<String>)> = sqlx::query_as(
+            "SELECT v.role, v.version, ARRAY(
+                SELECT permission FROM role_permissions g WHERE g.role=v.role
+             ) FROM role_policy_versions v WHERE v.role=ANY($1)",
+        )
+        .bind(UserRole::ALL.map(|role| role.as_str()).as_slice())
+        .fetch_all(&self.pool)
+        .await
+        .map_err(db)?;
+        UserRole::ALL
+            .into_iter()
+            .map(|role| {
+                let (_, version, names) = rows
+                    .iter()
+                    .find(|(name, _, _)| name == role.as_str())
+                    .ok_or_else(|| {
+                        ServiceError::Internal(anyhow::anyhow!("missing policy version for {role}"))
+                    })?;
+                // Never present a partial policy for full replacement.
+                let mut permissions = names
+                    .iter()
+                    .map(|name| name.parse::<Permission>())
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(anyhow::Error::from)?;
+                permissions.sort();
+                Ok(RolePolicy {
+                    role,
+                    version: *version,
+                    permissions,
+                })
+            })
+            .collect()
     }
 
     async fn replace_role_permissions(
         &self,
         actor: Actor,
         role: UserRole,
+        expected_version: Uuid,
         permissions: &[Permission],
     ) -> ServiceResult<()> {
         let mut tx = self.pool.begin().await.map_err(db)?;
@@ -134,6 +156,11 @@ impl PermissionResolver for CachedPermissionResolver {
             .fetch_one(&mut *tx)
             .await
             .map_err(db)?;
+        // Check under the target lock after reauthorizing the editor. Even a
+        // stale request that happens to match the current set must be reviewed.
+        if previous_version != expected_version {
+            return Err(ServiceError::PolicyConflict);
+        }
         let mut names: Vec<_> = permissions.iter().map(Permission::as_str).collect();
         names.sort_unstable();
         names.dedup();

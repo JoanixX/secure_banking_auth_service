@@ -272,49 +272,78 @@ Content-Type: application/json
   "is_active": false
 }
 
-### 18. Grant a permission to a role at runtime, with no redeploy.
+### 18a. Review the user policy and keep its version with the displayed grants.
+GET {{host}}/api/v1/admin/roles
+Authorization: Bearer {{admin_token}}
+
+### 18b. Grant directory access only if the reviewed policy is still current.
+# @prompt expected_version Paste the reviewed user policy version from step 18a
 # @prompt totp Enter a new unused six-digit authenticator code
 PUT {{host}}/api/v1/admin/roles/user/permissions
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
 
 {
+  "expected_version": "{{expected_version}}",
   "proof": {"password": "{{admin_password}}", "totp": "{{totp}}"},
   "permissions": ["profile:read", "users:read"]
 }
 
-### 19. An unknown permission name is rejected, not silently dropped.
-# Expect 422 validation_failed.
+### 18c. Try restoring the previous set from the stale form.
+# Expect 409 policy_conflict if step 18b changed the grants.
+# @prompt previous_version Paste the original user policy version from step 18a
 # @prompt totp Enter a new unused six-digit authenticator code
 PUT {{host}}/api/v1/admin/roles/user/permissions
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
 
 {
+  "expected_version": "{{previous_version}}",
+  "proof": {"password": "{{admin_password}}", "totp": "{{totp}}"},
+  "permissions": ["profile:read"]
+}
+
+### 18d. Reload and review the current user and admin policies.
+GET {{host}}/api/v1/admin/roles
+Authorization: Bearer {{admin_token}}
+
+### 19. An unknown permission name is rejected.
+# Expect 422 validation_failed.
+# @prompt expected_version Paste the reviewed user policy version from step 18d
+# @prompt totp Enter a new unused six-digit authenticator code
+PUT {{host}}/api/v1/admin/roles/user/permissions
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+
+{
+  "expected_version": "{{expected_version}}",
   "proof": {"password": "{{admin_password}}", "totp": "{{totp}}"},
   "permissions": ["profile:read", "users:delete"]
 }
 
 ### 20. The admin role cannot be stripped of the permission that edits grants.
-# Expect 422 validation_failed: removing it would make the grant table
-# unreachable through the API.
+# Expect 422 validation_failed. The admin role must keep roles:write.
+# @prompt expected_version Paste the reviewed admin policy version from step 18d
 # @prompt totp Enter a new unused six-digit authenticator code
 PUT {{host}}/api/v1/admin/roles/admin/permissions
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
 
 {
+  "expected_version": "{{expected_version}}",
   "proof": {"password": "{{admin_password}}", "totp": "{{totp}}"},
   "permissions": ["profile:read"]
 }
 
 ### 21. Restore the default user grants.
+# @prompt expected_version Paste the reviewed user policy version from step 18d
 # @prompt totp Enter a new unused six-digit authenticator code
 PUT {{host}}/api/v1/admin/roles/user/permissions
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
 
 {
+  "expected_version": "{{expected_version}}",
   "proof": {"password": "{{admin_password}}", "totp": "{{totp}}"},
   "permissions": ["profile:read"]
 }

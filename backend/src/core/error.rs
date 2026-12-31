@@ -45,6 +45,9 @@ pub enum ServiceError {
     #[error("missing permission: {0}")]
     PermissionDenied(Permission),
 
+    #[error("role policy changed. Review current grants before retrying")]
+    PolicyConflict,
+
     #[error("user {0} not found")]
     UserNotFound(Uuid),
 

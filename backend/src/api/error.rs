@@ -105,6 +105,9 @@ impl IntoResponse for ApiError {
                     "permission_denied",
                     error.to_string(),
                 ),
+                ServiceError::PolicyConflict => {
+                    (StatusCode::CONFLICT, "policy_conflict", error.to_string())
+                }
                 ServiceError::UserNotFound(_) => {
                     (StatusCode::NOT_FOUND, "user_not_found", error.to_string())
                 }

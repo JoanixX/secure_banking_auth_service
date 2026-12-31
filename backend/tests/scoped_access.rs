@@ -453,7 +453,7 @@ async fn super_admin_is_provisioned_outside_the_role_editor() {
         UserRole::Admin,
         "PUT",
         "/admin/roles/super_admin/permissions",
-        json!({"permissions":[]}),
+        json!({"expected_version":Uuid::new_v4(),"permissions":[]}),
         403,
     )
     .await;

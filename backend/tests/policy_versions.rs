@@ -141,7 +141,7 @@ async fn delayed_fill_cannot_restore_a_withdrawn_grant_on_another_instance() {
     assert!(!bytes.is_empty());
     let resolver = f.resolver();
     resolver
-        .replace_role_permissions(f.editor, TARGET, &[])
+        .replace_role_permissions(f.editor, TARGET, f.version(TARGET).await, &[])
         .await
         .unwrap();
     let new = format!("perms:v2:moderator:{}", f.version(TARGET).await);
@@ -159,7 +159,12 @@ async fn delayed_fill_cannot_restore_a_withdrawn_grant_on_another_instance() {
     }
     assert!(conn.ttl::<_, i64>(&new).await.unwrap() > 0);
     resolver
-        .replace_role_permissions(f.editor, TARGET, &[Permission::UsersRead])
+        .replace_role_permissions(
+            f.editor,
+            TARGET,
+            f.version(TARGET).await,
+            &[Permission::UsersRead],
+        )
         .await
         .unwrap();
     assert_eq!(directory(&second, &token).await, 200);
@@ -167,29 +172,33 @@ async fn delayed_fill_cannot_restore_a_withdrawn_grant_on_another_instance() {
 }
 
 #[tokio::test]
-async fn competing_replacements_never_merge_and_retries_preserve_the_audit_chain() {
+async fn only_one_competing_replacement_can_commit_for_a_reviewed_version() {
     let Some(f) = Fixture::new().await else {
         return;
     };
     let resolver = f.resolver();
     resolver
-        .replace_role_permissions(f.editor, TARGET, &[])
+        .replace_role_permissions(f.editor, TARGET, f.version(TARGET).await, &[])
         .await
         .unwrap();
     let empty = f.version(TARGET).await;
     let unrelated = f.version(UserRole::User).await;
+    let other = f.resolver();
     let (left, right) = tokio::join!(
-        resolver.replace_role_permissions(f.editor, TARGET, &[Permission::UsersRead]),
-        resolver.replace_role_permissions(f.editor, TARGET, &[Permission::ProfileRead]),
+        resolver.replace_role_permissions(f.editor, TARGET, empty, &[Permission::UsersRead]),
+        other.replace_role_permissions(f.editor, TARGET, empty, &[Permission::ProfileRead]),
     );
-    left.unwrap();
-    right.unwrap();
+    let winner = match (left, right) {
+        (Ok(()), Err(ServiceError::PolicyConflict)) => Permission::UsersRead,
+        (Err(ServiceError::PolicyConflict), Ok(())) => Permission::ProfileRead,
+        result => panic!("expected one winner and one conflict, got {result:?}"),
+    };
     let final_version = f.version(TARGET).await;
     let grants = resolver.permissions_for(TARGET).await.unwrap();
     assert_eq!(grants.len(), 1);
-    let grant = *grants.iter().next().unwrap();
+    assert!(grants.contains(&winner));
     resolver
-        .replace_role_permissions(f.editor, TARGET, &[grant, grant])
+        .replace_role_permissions(f.editor, TARGET, final_version, &[winner, winner])
         .await
         .unwrap();
     assert_eq!(f.version(TARGET).await, final_version);
@@ -202,14 +211,14 @@ async fn competing_replacements_never_merge_and_retries_preserve_the_audit_chain
     .fetch_all(&f.pool)
     .await
     .unwrap();
-    assert_eq!(chain.len(), 3);
+    assert_eq!(chain.len(), 2);
     assert_eq!(chain[0].1, empty);
     for pair in chain.windows(2) {
         assert_eq!(pair[0].1, pair[1].0);
         assert_eq!(pair[0].3, pair[1].2);
     }
-    assert_eq!(chain[2].1, final_version);
-    assert_eq!(chain[2].3, [grant.as_str()]);
+    assert_eq!(chain[1].1, final_version);
+    assert_eq!(chain[1].3, [winner.as_str()]);
     assert!(sqlx::query("DELETE FROM role_policy_audit")
         .execute(&f.pool)
         .await
@@ -231,7 +240,7 @@ async fn missing_authority_or_failed_audit_prevents_the_entire_edit() {
         .unwrap();
     assert!(matches!(
         resolver
-            .replace_role_permissions(f.editor, TARGET, &[])
+            .replace_role_permissions(f.editor, TARGET, f.version(TARGET).await, &[])
             .await,
         Err(ServiceError::Internal(_))
     ));
@@ -250,7 +259,7 @@ async fn missing_authority_or_failed_audit_prevents_the_entire_edit() {
         .unwrap();
     assert!(matches!(
         resolver
-            .replace_role_permissions(f.editor, TARGET, &[])
+            .replace_role_permissions(f.editor, TARGET, Uuid::new_v4(), &[])
             .await,
         Err(ServiceError::PermissionDenied(Permission::RolesWrite))
     ));
@@ -261,7 +270,7 @@ async fn missing_authority_or_failed_audit_prevents_the_entire_edit() {
         .unwrap();
     assert!(matches!(
         resolver
-            .replace_role_permissions(f.editor, TARGET, &[])
+            .replace_role_permissions(f.editor, TARGET, Uuid::new_v4(), &[])
             .await,
         Err(ServiceError::AccessDenied)
     ));
@@ -300,6 +309,7 @@ async fn maintenance_sql_rotates_both_roles_and_a_missing_version_fails_closed()
         .await
         .unwrap();
     assert!(resolver.permissions_for(UserRole::User).await.is_err());
+    assert!(resolver.grants().await.is_err());
     f.finish().await;
 }
 
@@ -321,7 +331,7 @@ async fn an_unreachable_permission_cache_cannot_turn_a_commit_into_a_failure() {
         .unwrap()
         .contains(&Permission::UsersRead));
     offline
-        .replace_role_permissions(f.editor, TARGET, &[])
+        .replace_role_permissions(f.editor, TARGET, f.version(TARGET).await, &[])
         .await
         .unwrap();
     assert!(offline.permissions_for(TARGET).await.unwrap().is_empty());
@@ -334,12 +344,8 @@ async fn an_unreachable_permission_cache_cannot_turn_a_commit_into_a_failure() {
     f.finish().await;
 }
 
-#[tokio::test]
-async fn a_confirmed_http_edit_records_the_actual_operator_once() {
+async fn operator(f: &Fixture) -> (axum::Router, String, String, Uuid) {
     use infra::security::{hashing::hash_password, totp::TotpStore};
-    let Some(f) = Fixture::new().await else {
-        return;
-    };
     let admin = User::new(
         format!("{}@bank.example", Uuid::new_v4()),
         hash_password(support::DEFAULT_PASSWORD).unwrap(),
@@ -360,8 +366,30 @@ async fn a_confirmed_http_edit_records_the_actual_operator_once() {
         .issue_access_token(admin.id, admin.role, 0, true)
         .unwrap()
         .0;
-    let router = build_router(state);
+    (build_router(state), token, seed, admin.id)
+}
+
+async fn review(router: &axum::Router, token: &str) -> serde_json::Value {
+    let (status, body) =
+        support::request(router, "GET", "/api/v1/admin/roles", None, Some(token)).await;
+    assert_eq!(status.as_u16(), 200);
+    let policies = body.as_array().unwrap();
+    assert_eq!(policies.len(), UserRole::ALL.len());
+    policies
+        .iter()
+        .find(|p| p["role"] == "moderator")
+        .unwrap()
+        .clone()
+}
+
+#[tokio::test]
+async fn a_confirmed_http_edit_records_the_actual_operator_once() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let (router, token, seed, admin_id) = operator(&f).await;
     let body = serde_json::json!({
+        "expected_version": review(&router, &token).await["version"],
         "permissions": ["profile:read"],
         "proof": {"password": support::DEFAULT_PASSWORD, "totp": support::current_code(&seed)}
     });
@@ -385,10 +413,106 @@ async fn a_confirmed_http_edit_records_the_actual_operator_once() {
     assert_eq!(
         entries,
         [(
-            admin.id,
+            admin_id,
             f.version(TARGET).await,
             vec!["profile:read".to_owned()]
         )]
     );
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn a_stale_http_form_cannot_restore_access_or_reuse_the_proof() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let (router, token, seed, _) = operator(&f).await;
+    let old = review(&router, &token).await;
+    let version = serde_json::from_value(old["version"].clone()).unwrap();
+    f.resolver()
+        .replace_role_permissions(f.editor, TARGET, version, &[])
+        .await
+        .unwrap();
+    let committed = f.version(TARGET).await;
+    let body = serde_json::json!({
+        "expected_version": version,
+        "permissions": old["permissions"],
+        "proof": {"password": support::DEFAULT_PASSWORD, "totp": support::current_code(&seed)}
+    });
+    for expected in [409, 401] {
+        let (status, response) = support::request(
+            &router,
+            "PUT",
+            "/api/v1/admin/roles/moderator/permissions",
+            Some(body.clone()),
+            Some(&token),
+        )
+        .await;
+        assert_eq!(status.as_u16(), expected);
+        if expected == 409 {
+            assert_eq!(response["error"], "policy_conflict");
+        }
+    }
+    let current = review(&router, &token).await;
+    assert_eq!(current["version"], committed.to_string());
+    assert_eq!(current["permissions"], serde_json::json!([]));
+    let events: Vec<Uuid> = sqlx::query_scalar("SELECT version FROM role_policy_audit")
+        .fetch_all(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(events, [committed]);
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn restoring_the_same_grants_does_not_revalidate_an_old_form() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    let resolver = f.resolver();
+    let initial = resolver
+        .grants()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|p| p.role == TARGET)
+        .unwrap();
+    resolver
+        .replace_role_permissions(f.editor, TARGET, initial.version, &[])
+        .await
+        .unwrap();
+    resolver
+        .replace_role_permissions(
+            f.editor,
+            TARGET,
+            f.version(TARGET).await,
+            &initial.permissions,
+        )
+        .await
+        .unwrap();
+    let restored = f.version(TARGET).await;
+    assert_ne!(initial.version, restored);
+    for stale in [initial.version, f.version(UserRole::User).await] {
+        assert!(matches!(
+            resolver
+                .replace_role_permissions(f.editor, TARGET, stale, &initial.permissions)
+                .await,
+            Err(ServiceError::PolicyConflict)
+        ));
+    }
+    assert_eq!(f.version(TARGET).await, restored);
+    f.finish().await;
+}
+
+#[tokio::test]
+async fn the_directory_never_offers_an_incomplete_policy_for_editing() {
+    let Some(f) = Fixture::new().await else {
+        return;
+    };
+    sqlx::query("INSERT INTO role_permissions(role,permission) VALUES ('moderator','future:read')")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert!(f.resolver().grants().await.is_err());
     f.finish().await;
 }

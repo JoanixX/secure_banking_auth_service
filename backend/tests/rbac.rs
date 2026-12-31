@@ -6,6 +6,7 @@ use axum::http::StatusCode;
 use secure_auth_service::domain::user::UserRole;
 use serde_json::json;
 use support::{access_token, error_code, refresh_token, TestApp, DEFAULT_EMAIL, DEFAULT_PASSWORD};
+use uuid::Uuid;
 
 fn proof() -> serde_json::Value {
     json!({"password":"administrator-password","totp":"123456"})
@@ -311,6 +312,20 @@ async fn an_administrator_can_revoke_another_users_sessions() {
     assert_eq!(sessions[0]["revoked_reason"], "admin_revoked");
 }
 
+async fn reviewed_version(app: &TestApp, token: &str, role: &str) -> Uuid {
+    let (status, policies) = app
+        .request("GET", "/api/v1/admin/roles", None, Some(token))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let policy = policies
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["role"] == role)
+        .unwrap();
+    serde_json::from_value(policy["version"].clone()).unwrap()
+}
+
 #[tokio::test]
 async fn editing_a_role_grant_changes_what_its_holders_may_do() {
     let app = TestApp::new();
@@ -333,11 +348,12 @@ async fn editing_a_role_grant_changes_what_its_holders_may_do() {
         .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
 
+    let version = reviewed_version(&app, &access_token(&admin), "user").await;
     let (status, _) = app
         .request(
             "PUT",
             "/api/v1/admin/roles/user/permissions",
-            Some(json!({ "proof":proof(), "permissions": ["profile:read", "users:read"] })),
+            Some(json!({ "proof":proof(), "expected_version": version, "permissions": ["profile:read", "users:read"] })),
             Some(&access_token(&admin)),
         )
         .await;
@@ -367,11 +383,12 @@ async fn the_admin_role_cannot_be_stripped_of_the_permission_that_edits_grants()
         )
         .await;
 
+    let version = reviewed_version(&app, &access_token(&admin), "admin").await;
     let (status, body) = app
         .request(
             "PUT",
             "/api/v1/admin/roles/admin/permissions",
-            Some(json!({ "proof":proof(), "permissions": ["profile:read"] })),
+            Some(json!({ "proof":proof(), "expected_version": version, "permissions": ["profile:read"] })),
             Some(&access_token(&admin)),
         )
         .await;
@@ -401,11 +418,12 @@ async fn an_unknown_permission_name_is_rejected_rather_than_ignored() {
         )
         .await;
 
+    let version = reviewed_version(&app, &access_token(&admin), "user").await;
     let (status, body) = app
         .request(
             "PUT",
             "/api/v1/admin/roles/user/permissions",
-            Some(json!({ "proof":proof(), "permissions": ["profile:read", "users:delete"] })),
+            Some(json!({ "proof":proof(), "expected_version": version, "permissions": ["profile:read", "users:delete"] })),
             Some(&access_token(&admin)),
         )
         .await;
@@ -541,7 +559,7 @@ async fn a_valid_bearer_alone_cannot_authorize_sensitive_writes() {
         (
             "PUT",
             "/api/v1/admin/roles/user/permissions".into(),
-            json!({"permissions":[]}),
+            json!({"expected_version":Uuid::new_v4(),"permissions":[]}),
         ),
     ] {
         let (status, _) = app.request(method, &path, Some(change), Some(&token)).await;
@@ -566,4 +584,54 @@ async fn a_valid_bearer_alone_cannot_authorize_sensitive_writes() {
         .request("GET", "/api/v1/me", None, Some(&access_token(&user)))
         .await;
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn policy_edits_require_a_well_formed_version_and_a_review_after_conflict() {
+    let app = TestApp::new();
+    let admin = app
+        .signed_in_as(
+            "editor@bank.example",
+            "administrator-password",
+            UserRole::Admin,
+        )
+        .await;
+    let token = access_token(&admin);
+    let path = "/api/v1/admin/roles/user/permissions";
+    let initial = reviewed_version(&app, &token, "user").await;
+    for change in [
+        json!({"permissions":[], "proof":proof()}),
+        json!({"permissions":[], "proof":proof(), "expected_version":null}),
+        json!({"permissions":[], "proof":proof(), "expected_version":"invalid"}),
+    ] {
+        let (status, body) = app.request("PUT", path, Some(change), Some(&token)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(error_code(&body), "bad_request");
+    }
+    assert_eq!(reviewed_version(&app, &token, "user").await, initial);
+    let edit = |version: Uuid, grants: Vec<&str>| {
+        Some(json!({
+            "permissions":grants,"proof":proof(),"expected_version":version
+        }))
+    };
+    let (status, _) = app
+        .request("PUT", path, edit(initial, vec![]), Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = app
+        .request("PUT", path, edit(initial, vec!["users:read"]), Some(&token))
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(error_code(&body), "policy_conflict");
+    let reviewed = reviewed_version(&app, &token, "user").await;
+    assert_ne!(initial, reviewed);
+    let (status, _) = app
+        .request(
+            "PUT",
+            path,
+            edit(reviewed, vec!["profile:read"]),
+            Some(&token),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
 }

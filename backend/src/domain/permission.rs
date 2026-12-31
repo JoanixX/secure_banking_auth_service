@@ -2,6 +2,17 @@ use std::fmt;
 use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use super::user::UserRole;
+
+/// A role and its grants as reviewed at one committed revision.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RolePolicy {
+    pub role: UserRole,
+    pub version: Uuid,
+    pub permissions: Vec<Permission>,
+}
 
 /// The complete set of things a caller can be allowed to do. Every variant maps
 /// to at least one route, so the list cannot drift into describing capabilities

@@ -51,7 +51,7 @@ runner exposes only `/health`, `/demo/replay` and `/demo/logout`.
 | GET | `/api/v1/admin/users/{id}/sessions` | bearer | `sessions:read` | — | `200` [Session](#session)`[]` | `403` `permission_denied`, `404` `user_not_found` |
 | POST | `/api/v1/admin/users/{id}/revoke-sessions` | bearer | `sessions:revoke` | `{"proof"}` | `204` no body | [Proof errors](#administrative-step-up), `403` `permission_denied`, `404` `user_not_found` |
 | GET | `/api/v1/admin/roles` | bearer | `roles:read` | — | `200` [RoleGrants](#rolegrants)`[]` | `403` `permission_denied` |
-| PUT | `/api/v1/admin/roles/{role}/permissions` | bearer | `roles:write` | `{"permissions":[…],"proof"}` | `204` no body | [Proof errors](#administrative-step-up), `403` `permission_denied`, `422` `validation_failed` |
+| PUT | `/api/v1/admin/roles/{role}/permissions` | bearer | `roles:write` | `{"expected_version","permissions":[…],"proof"}` | `204` no body | [Proof errors](#administrative-step-up), `400` `bad_request`, `403` `permission_denied`, `409` `policy_conflict`, `422` `validation_failed` |
 
 `GET /api/v1/admin/users` accepts `limit` (default 50, clamped to 1–100) and
 `offset` (default 0) as query parameters.
@@ -99,6 +99,7 @@ expected shape, or `500` `internal_error`.
 | `password` (register) | At least 8 characters. |
 | `new_password` | At least 8 characters. |
 | `role` | Role edits accept `admin`, `moderator`, `user`. Responses can also contain `super_admin`. |
+| `expected_version` | Required UUID from the reviewed target role in [RoleGrants](#rolegrants). |
 | `permissions[]` | Each entry must be one of the seven permission names below. An unrecognized name is rejected rather than dropped. |
 
 ## Administrative step-up
@@ -282,10 +283,10 @@ A rejected attempt can still consume a login budget or TOTP step.
 
 ```json
 [
-  { "role": "super_admin", "permissions": ["profile:read", "roles:read", "roles:write", "sessions:read", "sessions:revoke", "users:read", "users:write"] },
-  { "role": "admin", "permissions": ["profile:read", "roles:read", "roles:write", "sessions:read", "sessions:revoke", "users:read", "users:write"] },
-  { "role": "moderator", "permissions": ["profile:read", "sessions:read", "sessions:revoke", "users:read"] },
-  { "role": "user", "permissions": ["profile:read"] }
+  { "role": "super_admin", "version": "183417b4-4ac9-414e-b807-ef4768ed6be1", "permissions": ["profile:read", "roles:read", "roles:write", "sessions:read", "sessions:revoke", "users:read", "users:write"] },
+  { "role": "admin", "version": "2577f89b-f92e-4e40-b7b5-364c99986154", "permissions": ["profile:read", "roles:read", "roles:write", "sessions:read", "sessions:revoke", "users:read", "users:write"] },
+  { "role": "moderator", "version": "93e45aa8-d1e5-41fd-bc9b-d6bb66740151", "permissions": ["profile:read", "sessions:read", "sessions:revoke", "users:read"] },
+  { "role": "user", "version": "95384f29-0f78-425c-8b98-fbc4e6732be5", "permissions": ["profile:read"] }
 ]
 ```
 
@@ -360,7 +361,32 @@ Grants live in the `role_permissions` table and are editable at runtime through
 `PUT /api/v1/admin/roles/{role}/permissions`. A successful `204` replaces the
 whole set. Reordering or repeating the same names leaves the policy version
 unchanged. Each request still requires [fresh proof](#administrative-step-up).
-Concurrent edits serialize and the last committed set wins.
+
+1. Use `GET /api/v1/admin/roles` with `roles:read`. Keep the UUID from the
+   matching `role` alongside the permissions shown to the operator. Treat
+   the UUID as opaque. An editor without read access needs a reviewed
+   snapshot from an authorized reader.
+2. Send the complete desired set with `roles:write`. Include the reviewed
+   UUID as `expected_version`. Missing, null or malformed values return
+   `400 bad_request`. The example below edits the moderator in the
+   [sample response](#rolegrants). Substitute live values.
+3. On `409 policy_conflict`, reload and compare the current policy with
+   the intended changes. Ask the operator to confirm a new replacement
+   with fresh proof. Never automatically resend the previous set with
+   a newly fetched version. A verified TOTP step is consumed even on
+   conflict. If the response was lost, read the policy before retrying.
+
+```json
+{
+  "expected_version": "93e45aa8-d1e5-41fd-bc9b-d6bb66740151",
+  "permissions": ["profile:read", "sessions:read"],
+  "proof": {"password": "<operator password>", "totp": "<fresh code>"}
+}
+```
+
+Versions are per role. A stale UUID conflicts even if the submitted set
+already matches the current grants. A successful edit returns no body.
+Read the directory again before the next edit.
 
 After a change commits, the next global permission check against the primary
 uses the new policy or a later one, even with an existing JWT. For example,
@@ -410,6 +436,7 @@ Every failure uses one shape. `error` is a stable code a client may branch on;
 | `user_not_found` | 404 | No user with that id. |
 | `invalid_invitation` | 400 | The invitation is invalid or unavailable. |
 | `email_already_registered` | 409 | The address is taken. |
+| `policy_conflict` | 409 | The reviewed version differs from the current target role. Reload and review the policy. |
 | `validation_failed` | 422 | A field broke a stated rule. |
 | `internal_error` | 500 | Something failed server-side. The cause is logged, never returned. |
 

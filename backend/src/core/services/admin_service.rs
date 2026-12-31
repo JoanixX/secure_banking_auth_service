@@ -12,7 +12,7 @@ use crate::core::error::{ServiceError, ServiceResult};
 use crate::core::ports::{PermissionResolver, RefreshTokenRepository, UserRepository};
 use crate::core::services::auth_service::AuthService;
 use crate::domain::access::Actor;
-use crate::domain::permission::Permission;
+use crate::domain::permission::{Permission, RolePolicy};
 use crate::domain::session::{RefreshTokenRecord, RevocationReason};
 use crate::domain::user::{User, UserRole};
 
@@ -148,7 +148,7 @@ impl AdminService {
         Ok(())
     }
 
-    pub async fn grants(&self) -> ServiceResult<Vec<(UserRole, Permission)>> {
+    pub async fn grants(&self) -> ServiceResult<Vec<RolePolicy>> {
         self.permissions.grants().await
     }
 
@@ -157,6 +157,7 @@ impl AdminService {
         &self,
         actor: Actor,
         role: UserRole,
+        expected_version: Uuid,
         permissions: &[Permission],
     ) -> ServiceResult<()> {
         if role == UserRole::SuperAdmin {
@@ -170,7 +171,7 @@ impl AdminService {
         }
 
         self.permissions
-            .replace_role_permissions(actor, role, permissions)
+            .replace_role_permissions(actor, role, expected_version, permissions)
             .await?;
 
         info!(

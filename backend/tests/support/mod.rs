@@ -28,7 +28,7 @@ use secure_auth_service::core::services::access_service::AccessService;
 use secure_auth_service::core::services::admin_service::AdminService;
 use secure_auth_service::core::services::auth_service::AuthService;
 use secure_auth_service::domain::invitation::Invitation;
-use secure_auth_service::domain::permission::Permission;
+use secure_auth_service::domain::permission::{Permission, RolePolicy};
 use secure_auth_service::domain::session::{RefreshTokenRecord, RevocationReason};
 use secure_auth_service::domain::user::{User, UserRole};
 use secure_auth_service::infra::repo::access_repo::PgAccessRepository;
@@ -429,13 +429,29 @@ impl RevocationStore for InMemoryRevocationStore {
 /// Serves the same grants the shipped migration seeds, parsed from that file so
 /// the two cannot drift apart.
 pub struct SeededPermissionResolver {
-    grants: Mutex<HashMap<UserRole, HashSet<Permission>>>,
+    grants: Mutex<HashMap<UserRole, RolePolicy>>,
 }
 
 impl Default for SeededPermissionResolver {
     fn default() -> Self {
         Self {
-            grants: Mutex::new(seed_grants()),
+            grants: Mutex::new(
+                seed_grants()
+                    .into_iter()
+                    .map(|(role, set)| {
+                        let mut permissions: Vec<_> = set.into_iter().collect();
+                        permissions.sort();
+                        (
+                            role,
+                            RolePolicy {
+                                role,
+                                version: Uuid::new_v4(),
+                                permissions,
+                            },
+                        )
+                    })
+                    .collect(),
+            ),
         }
     }
 }
@@ -486,41 +502,37 @@ pub fn seed_grants() -> HashMap<UserRole, HashSet<Permission>> {
 #[async_trait]
 impl PermissionResolver for SeededPermissionResolver {
     async fn permissions_for(&self, role: UserRole) -> ServiceResult<HashSet<Permission>> {
-        Ok(self
-            .grants
-            .lock()
-            .unwrap()
-            .get(&role)
-            .cloned()
-            .unwrap_or_default())
+        let grants = self.grants.lock().unwrap();
+        Ok(grants[&role].permissions.iter().copied().collect())
     }
 
-    async fn grants(&self) -> ServiceResult<Vec<(UserRole, Permission)>> {
+    async fn grants(&self) -> ServiceResult<Vec<RolePolicy>> {
         let grants = self.grants.lock().unwrap();
-        let mut all = Vec::new();
-        for role in UserRole::ALL {
-            let mut permissions: Vec<Permission> = grants
-                .get(&role)
-                .cloned()
-                .unwrap_or_default()
-                .into_iter()
-                .collect();
-            permissions.sort();
-            all.extend(permissions.into_iter().map(|permission| (role, permission)));
-        }
-        Ok(all)
+        Ok(UserRole::ALL
+            .into_iter()
+            .map(|role| grants[&role].clone())
+            .collect())
     }
 
     async fn replace_role_permissions(
         &self,
         _actor: secure_auth_service::domain::access::Actor,
         role: UserRole,
+        expected_version: Uuid,
         permissions: &[Permission],
     ) -> ServiceResult<()> {
-        self.grants
-            .lock()
-            .unwrap()
-            .insert(role, permissions.iter().copied().collect());
+        let mut grants = self.grants.lock().unwrap();
+        let current = grants.get_mut(&role).unwrap();
+        if current.version != expected_version {
+            return Err(ServiceError::PolicyConflict);
+        }
+        let mut next = permissions.to_vec();
+        next.sort();
+        next.dedup();
+        if current.permissions != next {
+            current.permissions = next;
+            current.version = Uuid::new_v4();
+        }
         Ok(())
     }
 }

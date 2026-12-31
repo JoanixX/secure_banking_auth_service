@@ -354,10 +354,25 @@ async fn the_shipped_grants_are_served_and_an_edit_is_visible_immediately() {
         );
     }
 
+    let reviewed_version = || async {
+        resolver
+            .grants()
+            .await
+            .unwrap()
+            .into_iter()
+            .find(|p| p.role == UserRole::Moderator)
+            .unwrap()
+            .version
+    };
     // A warm cache must not extend a withdrawn permission's lifetime.
     let _ = resolver.permissions_for(UserRole::Moderator).await.unwrap();
     resolver
-        .replace_role_permissions(actor, UserRole::Moderator, &[Permission::ProfileRead])
+        .replace_role_permissions(
+            actor,
+            UserRole::Moderator,
+            reviewed_version().await,
+            &[Permission::ProfileRead],
+        )
         .await
         .unwrap();
 
@@ -373,7 +388,12 @@ async fn the_shipped_grants_are_served_and_an_edit_is_visible_immediately() {
         .copied()
         .collect();
     resolver
-        .replace_role_permissions(actor, UserRole::Moderator, &restored)
+        .replace_role_permissions(
+            actor,
+            UserRole::Moderator,
+            reviewed_version().await,
+            &restored,
+        )
         .await
         .unwrap();
 }

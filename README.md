@@ -164,6 +164,14 @@ check with the same JWT across upgraded instances. A delayed cache write
 can populate only the old version. See the [consistency and rollout rules](docs/architecture.md#roles-in-the-token-permissions-outside-it).
 Application access uses the authenticated subject and live PostgreSQL data.
 
+**Global policy editor upgrade.** Read `GET /api/v1/admin/roles` and keep
+the target role's `version` alongside the displayed permissions. The
+[replacement endpoint](docs/API.md#permissions) now requires that UUID as
+`expected_version`. If another operator withdrew a grant, an older form
+receives `409 policy_conflict` before it can restore access. Reload, review
+the changes and submit with fresh proof. Legacy requests without the field
+return `400`. This uses migration `0019` and requires no new schema change.
+
 ### Fresh verification for sensitive writes
 
 A moderator can inspect the user directory with a live session. To end

@@ -27,6 +27,7 @@ pub struct UpdateStatusRequest {
 #[derive(Deserialize, Validate)]
 #[serde(deny_unknown_fields)]
 pub struct ReplacePermissionsRequest {
+    pub expected_version: Uuid,
     pub permissions: Vec<String>,
 }
 
@@ -76,6 +77,7 @@ impl From<RefreshTokenRecord> for SessionResponse {
 
 #[derive(Debug, Serialize)]
 pub struct RoleGrantsResponse {
+    pub version: Uuid,
     pub role: UserRole,
     pub permissions: Vec<String>,
 }

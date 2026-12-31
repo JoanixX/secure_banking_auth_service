@@ -216,8 +216,23 @@ per role, benchmark against reading the set directly before scaling out.
 The API checks fresh proof and the target role restrictions. The repository
 locks the editor account for a shared read, locks the editor and target role
 rows in stable order and rechecks `roles:write`. Empty roles have lockable
-rows. Concurrent full replacements serialize, with the last committed set
-winning. The API has no optimistic conflict check for a stale admin form.
+rows. With these locks held, the repository compares the target version
+with the operator's `expected_version` before checking for a no-op or
+changing grants. A mismatch returns `409 policy_conflict` with no grant
+change, cache write or success audit from the replacement.
+
+The directory reads every built-in role's version and complete permission
+set in a single SQL statement. A missing version or unrecognized grant
+stops the directory response to keep an incomplete form from silently
+removing privileges. Each UUID belongs to one revision of one role. If a
+policy changes from A to B and back to A, the original form is still stale.
+Editing another role leaves the target's version valid.
+
+This combines optimistic concurrency across the human review interval with
+a short database lock during the write. No transaction stays open while
+the user edits. The version detects lost updates. Authorization and fresh
+proof are separate checks. A client that refreshes only the UUID before
+saving defeats the purpose of review.
 
 The transaction compares sorted, distinct grants, changes only the differences
 and records the operator, role, time, versions and both sets in
@@ -232,6 +247,11 @@ SQL changes rotate versions but bypass API checks and actor attribution.
 Restrict writes to policy tables and keep the triggers enabled.
 
 ### Upgrade and recovery
+
+Pause policy writes while upgrading the API and its clients. All writers
+must enforce the version check. An older server can still accept a blind
+replacement. Reopen forms after upgrading and keep edits paused if rolling
+back to an incompatible server.
 
 Drain legacy readers and writers before enabling edits. Apply `0019` after
 `0018` and start all instances against the same primary. Old unversioned

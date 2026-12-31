@@ -13,7 +13,7 @@ use uuid::Uuid;
 use crate::core::error::ServiceResult;
 use crate::domain::access::Actor;
 use crate::domain::invitation::Invitation;
-use crate::domain::permission::Permission;
+use crate::domain::permission::{Permission, RolePolicy};
 use crate::domain::session::{RefreshTokenRecord, RevocationReason};
 use crate::domain::user::{User, UserRole};
 
@@ -115,11 +115,13 @@ pub trait RevocationStore: Send + Sync {
 #[async_trait]
 pub trait PermissionResolver: Send + Sync {
     async fn permissions_for(&self, role: UserRole) -> ServiceResult<HashSet<Permission>>;
-    async fn grants(&self) -> ServiceResult<Vec<(UserRole, Permission)>>;
+    async fn grants(&self) -> ServiceResult<Vec<RolePolicy>>;
+    /// Compare the reviewed version and replace the grants atomically.
     async fn replace_role_permissions(
         &self,
         actor: Actor,
         role: UserRole,
+        expected_version: Uuid,
         permissions: &[Permission],
     ) -> ServiceResult<()>;
 }
